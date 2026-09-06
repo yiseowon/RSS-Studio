@@ -439,6 +439,47 @@ import Testing
     #expect(issues.contains { $0.message.contains("has no visemes") })
 }
 
+@Test func qwenRuntimeDetectsDownloadedSnapshot() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let executable = root.appending(path: "mlxgen")
+    let snapshot = root.appending(path: "cache/models--AbstractFramework--qwen-image-edit-2511-4bit/snapshots/revision")
+    try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+    try Data().write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    try Data("{}".utf8).write(to: snapshot.appending(path: "model_index.json"))
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let runtime = QwenImageEditRuntime(executableURL: executable, cacheURL: root.appending(path: "cache"))
+    #expect(runtime.isReady)
+}
+
+@Test func qwenProcessorRunsExternalMLXContract() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let executable = root.appending(path: "fake-mlxgen")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let script = """
+    #!/bin/sh
+    input=""
+    output=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --image) input="$2"; shift 2 ;;
+        --output) output="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    cp "$input" "$output"
+    """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = Data("image".utf8)
+    let request = ImageEditRequest(sourceData: source, prompt: "change expression", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
+
+    let result = try await QwenImageEditMLXProcessor(executableURL: executable).edit(request)
+    #expect(result.imageData == source)
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)

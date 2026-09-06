@@ -1,0 +1,124 @@
+import Foundation
+
+public struct ImageEditRequest: Sendable {
+    public var sourceData: Data
+    public var maskData: Data?
+    public var prompt: String
+    public var width: Int
+    public var height: Int
+    public var steps: Int
+    public var guidance: Double
+    public var seed: Int
+    public var outputDirectory: URL
+
+    public init(sourceData: Data, maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL) {
+        self.sourceData = sourceData
+        self.maskData = maskData
+        self.prompt = prompt
+        self.width = width
+        self.height = height
+        self.steps = steps
+        self.guidance = guidance
+        self.seed = seed
+        self.outputDirectory = outputDirectory
+    }
+}
+
+public struct ImageEditResult: Sendable {
+    public var processorID: String
+    public var imageData: Data
+}
+
+public protocol ImageEditProcessor: Sendable {
+    var id: String { get }
+    func edit(_ request: ImageEditRequest) async throws -> ImageEditResult
+}
+
+public enum ImageEditError: LocalizedError {
+    case emptyPrompt
+    case executableNotFound(String)
+    case processFailed(Int32, String)
+    case missingResult
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyPrompt: "Enter an edit instruction."
+        case .executableNotFound(let path): "MLX-Gen executable not found: \(path)"
+        case .processFailed(let status, let message): "Qwen Image Edit exited with status \(status): \(message)"
+        case .missingResult: "Qwen Image Edit did not produce an image."
+        }
+    }
+}
+
+public struct QwenImageEditMLXProcessor: ImageEditProcessor {
+    public let id = "local.qwen-image-edit-2511-mlx"
+    public var executableURL: URL
+    public var model: String
+
+    public init(executableURL: URL, model: String = "AbstractFramework/qwen-image-edit-2511-4bit") {
+        self.executableURL = executableURL
+        self.model = model
+    }
+
+    public func edit(_ request: ImageEditRequest) async throws -> ImageEditResult {
+        guard !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ImageEditError.emptyPrompt }
+        return try await Task.detached(priority: .utility) { try run(request) }.value
+    }
+
+    private func run(_ request: ImageEditRequest) throws -> ImageEditResult {
+        guard FileManager.default.isExecutableFile(atPath: executableURL.path) else { throw ImageEditError.executableNotFound(executableURL.path) }
+        try FileManager.default.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
+        let input = request.outputDirectory.appending(path: "input.png")
+        let mask = request.outputDirectory.appending(path: "mask.png")
+        let output = request.outputDirectory.appending(path: "edited.png")
+        try request.sourceData.write(to: input, options: .atomic)
+        if let maskData = request.maskData { try maskData.write(to: mask, options: .atomic) }
+
+        var arguments = ["generate", "--model", model, "--task", "edit", "--image", input.path, "--prompt", request.prompt, "--width", "\(request.width)", "--height", "\(request.height)", "--steps", "\(request.steps)", "--guidance", "\(request.guidance)", "--seed", "\(request.seed)", "--low-ram", "--no-progress", "--output", output.path]
+        if request.maskData != nil { arguments += ["--mask-path", mask.path] }
+        let process = Process()
+        let errors = Pipe()
+        process.executableURL = executableURL
+        process.standardError = errors
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw ImageEditError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }
+        guard let data = try? Data(contentsOf: output) else { throw ImageEditError.missingResult }
+        return ImageEditResult(processorID: id, imageData: data)
+    }
+}
+
+public struct QwenImageEditRuntime: Equatable, Sendable {
+    public static let model = "AbstractFramework/qwen-image-edit-2511-4bit"
+    public var executableURL: URL
+    public var cacheURL: URL
+
+    public var isRuntimeReady: Bool { FileManager.default.isExecutableFile(atPath: executableURL.path) }
+    public var isModelReady: Bool {
+        let snapshots = cacheURL.appending(path: "models--AbstractFramework--qwen-image-edit-2511-4bit/snapshots")
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil) else { return false }
+        return folders.contains { FileManager.default.fileExists(atPath: $0.appending(path: "model_index.json").path) }
+    }
+    public var isReady: Bool { isRuntimeReady && isModelReady }
+
+    public func processor() throws -> QwenImageEditMLXProcessor {
+        var missing: [String] = []
+        if !isRuntimeReady { missing.append("MLX-Gen runtime") }
+        if !isModelReady { missing.append("Qwen Image Edit 2511 4-bit model") }
+        guard missing.isEmpty else { throw BackendRuntimeError.incomplete("Qwen Image Edit 2511 MLX", missing) }
+        return QwenImageEditMLXProcessor(executableURL: executableURL)
+    }
+
+    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let executable = environment["RSS_QWEN_EDIT_EXECUTABLE"].map { URL(filePath: $0) }
+            ?? developmentRoot?.appending(path: ".venv/bin/mlxgen")
+            ?? home.appending(path: ".local/bin/mlxgen")
+        let cache = environment["HF_HOME"].map { URL(filePath: $0).appending(path: "hub") }
+            ?? home.appending(path: ".cache/huggingface/hub")
+        return Self(executableURL: executable, cacheURL: cache)
+    }
+}

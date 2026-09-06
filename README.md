@@ -32,9 +32,10 @@ swift run RSSStudio
 - playhead 기반 레이어 transform keyframe 편집기
 - 캔버스 foreground/background 점 프롬프트와 SAM 2.1 MLX RGBA 분리
 - Add/Erase mask brush, 원본+mask 합성, generated layer 승인·거절
+- Qwen Image Edit 2511 4-bit MLX 레이어 편집과 마스크 제한 편집
 
 ## SAM 2.1 개발 환경
 
 현재 adapter는 프로젝트의 `.venv`, `Backends/SAM21MLX/worker.py`, `work/vendor/sam2.1_mlx`를 사용한다. Small checkpoint는 `work/vendor/sam2.1_mlx/weights/sam2.1_hiera_small.safetensors`에 둔다. 캔버스에서 레이어를 선택하고 점을 추가한 뒤 **Segment with SAM**을 실행하면 원본을 유지한 채 새 cutout layer가 생성된다.
 
-다음 로컬 backend는 `ShotRenderer` adapter로 붙인다. 모델 설치 상태와 라이선스를 확인한 뒤 Qwen Image Edit, SAM, Depth Anything, LTX, SeedVR 순으로 실제 필요가 있는 경로부터 연결한다.
+Qwen 편집은 MLX-Gen의 `AbstractFramework/qwen-image-edit-2511-4bit`를 사용한다. 선택 레이어에 편집 지시를 입력하면 결과가 승인 전 새 레이어로 들어오며, mask가 있으면 생성 레이어에도 그대로 적용되어 바깥 영역을 보존한다.

@@ -24,6 +24,7 @@ struct RSSStudioApp: App {
 private struct BackendSettingsView: View {
     private let runtime = SAM21Runtime.resolve(developmentRoot: developmentRoot)
     private let depthRuntime = DepthAnythingRuntime.resolve(developmentRoot: developmentRoot)
+    private let qwenRuntime = QwenImageEditRuntime.resolve(developmentRoot: developmentRoot)
 
     var body: some View {
         Form {
@@ -44,6 +45,12 @@ private struct BackendSettingsView: View {
             }
             LabeledContent("Model", value: depthRuntime.modelURL.path)
                 .textSelection(.enabled)
+            Divider()
+            LabeledContent("Qwen Image Edit 2511 MLX") {
+                Label(qwenRuntime.isReady ? "Ready" : qwenRuntime.isRuntimeReady ? "Downloading model" : "Setup required", systemImage: qwenRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .foregroundStyle(qwenRuntime.isReady ? .green : .orange)
+            }
+            LabeledContent("Variant", value: "4-bit · local · low-memory")
         }
         .formStyle(.grouped)
         .frame(width: 620, height: 300)
@@ -343,6 +350,8 @@ private struct LayerInspector: View {
     @State private var isProcessingDepth = false
     @State private var rendererChoices = [RendererChoice.metal, .manifest]
     @State private var isRetaking = false
+    @State private var editPrompt = ""
+    @State private var isAIEditing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -434,6 +443,13 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                HStack {
+                    TextField("AI edit instruction", text: $editPrompt).textFieldStyle(.roundedBorder)
+                    Button("Edit with Qwen", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
+                        .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
+                    if isAIEditing { ProgressView().controlSize(.small) }
+                }
+                .padding(.horizontal, 8)
             }
             Divider()
             CameraKeyframeEditor(shot: $shot, frame: playhead)
@@ -528,6 +544,32 @@ private struct LayerInspector: View {
                 importError = error.localizedDescription
             }
             isSegmenting = false
+        }
+    }
+
+    private func editWithQwen(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }),
+              let source = shot.layers[index].source,
+              let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
+        let originalLayer = shot.layers[index]
+        let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
+        let request = ImageEditRequest(sourceData: sourceData, maskData: mask, prompt: editPrompt, width: 1024, height: 1024, steps: 20, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        isAIEditing = true
+        Task {
+            do {
+                let result = try await QwenImageEditRuntime.resolve(developmentRoot: developmentRoot).processor().edit(request)
+                let name = "\(UUID().uuidString)-qwen-edit.png"
+                assets[name] = result.imageData
+                let edited = AssetReference(name: "\(source.name) AI Edit", relativePath: "Assets/\(name)")
+                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .layer, mask: originalLayer.mask, approval: .generated)
+                let currentIndex = shot.layers.firstIndex(where: { $0.id == layerID }) ?? 0
+                shot.layers.insert(layer, at: currentIndex)
+                selectedLayerID = layer.id
+                editPrompt = ""
+            } catch {
+                importError = error.localizedDescription
+            }
+            isAIEditing = false
         }
     }
 
