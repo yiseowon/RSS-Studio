@@ -123,8 +123,11 @@ private struct EditorView: View {
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
-                Button("Export Sequence", systemImage: "rectangle.stack.badge.play") { exportSequence() }
-                    .disabled(isRendering)
+                Menu("Export", systemImage: "square.and.arrow.up") {
+                    Button("Sequence Movie", systemImage: "rectangle.stack.badge.play") { exportSequence() }
+                    Button("Subtitles (SRT)", systemImage: "captions.bubble") { exportSubtitles() }
+                }
+                .disabled(isRendering)
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {
@@ -289,6 +292,18 @@ private struct EditorView: View {
                 renderStatus = error.localizedDescription
             }
             isRendering = false
+        }
+    }
+
+    private func exportSubtitles() {
+        do {
+            let movies = try FileManager.default.url(for: .moviesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let output = movies.appending(path: "\(project.name)-\(UUID().uuidString.prefix(8)).srt")
+            try SubtitleExporter().export(project, to: output)
+            renderStatus = "Subtitle export complete"
+            NSWorkspace.shared.activateFileViewerSelecting([output])
+        } catch {
+            renderStatus = error.localizedDescription
         }
     }
 
@@ -620,6 +635,14 @@ private struct DialogueEditor: View {
                         Spacer()
                         Text("F\(cue.startFrame + 1)–\(cue.endFrame + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         Text("\(cue.visemes.count) visemes").font(.caption).foregroundStyle(.secondary)
+                        Menu("Add Viseme", systemImage: "plus") {
+                            ForEach(["A", "E", "I", "O", "U", "M"], id: \.self) { shape in
+                                Button(shape) { setViseme(cue.id, shape: shape) }
+                            }
+                            Divider()
+                            Button("Clear All", role: .destructive) { clearVisemes(cue.id) }
+                        }
+                        .labelStyle(.iconOnly)
                         Button("Generate Visemes", systemImage: "mouth") { generateVisemes(cue.id) }
                             .labelStyle(.iconOnly)
                         Button("Delete", systemImage: "trash", role: .destructive) { shot.dialogueCues.removeAll { $0.id == cue.id } }
@@ -645,7 +668,24 @@ private struct DialogueEditor: View {
     private func generateVisemes(_ id: UUID) {
         guard let index = shot.dialogueCues.firstIndex(where: { $0.id == id }) else { return }
         let cue = shot.dialogueCues[index]
-        Task { shot.dialogueCues[index].visemes = (try? await TextVisemeProcessor().visemes(for: cue)) ?? [] }
+        Task {
+            let visemes = (try? await TextVisemeProcessor().visemes(for: cue)) ?? []
+            guard let current = shot.dialogueCues.firstIndex(where: { $0.id == id }) else { return }
+            shot.dialogueCues[current].visemes = visemes
+        }
+    }
+
+    private func setViseme(_ id: UUID, shape: String) {
+        guard let index = shot.dialogueCues.firstIndex(where: { $0.id == id }) else { return }
+        let targetFrame = min(max(frame, shot.dialogueCues[index].startFrame), shot.dialogueCues[index].endFrame)
+        shot.dialogueCues[index].visemes.removeAll { $0.frame == targetFrame }
+        shot.dialogueCues[index].visemes.append(VisemeCue(frame: targetFrame, shape: shape))
+        shot.dialogueCues[index].visemes.sort { $0.frame < $1.frame }
+    }
+
+    private func clearVisemes(_ id: UUID) {
+        guard let index = shot.dialogueCues.firstIndex(where: { $0.id == id }) else { return }
+        shot.dialogueCues[index].visemes = []
     }
 }
 
@@ -1090,17 +1130,25 @@ private struct TimelineView: View {
                 Slider(value: Binding(get: { Double(playhead) }, set: { playhead = Int($0.rounded()) }), in: 0...Double(max(shot.frameCount - 1, 1)), step: 1)
                 Text("F\(playhead + 1)").monospacedDigit().frame(width: 48)
             }
-            HStack(spacing: 2) {
-                ForEach(0..<min(shot.frameCount, 48), id: \.self) { frame in
-                    ZStack {
-                        Rectangle()
-                            .fill(frame == playhead ? Color.orange : frame.isMultiple(of: 6) ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2))
-                        if keyframes.contains(frame) {
-                            Image(systemName: "diamond.fill").font(.system(size: 6)).foregroundStyle(.white)
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(0..<shot.frameCount, id: \.self) { frame in
+                        ZStack {
+                            Rectangle()
+                                .fill(frame == playhead ? Color.orange : frame.isMultiple(of: 6) ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2))
+                            if keyframes.contains(frame) {
+                                Image(systemName: "diamond.fill").font(.system(size: 6)).foregroundStyle(.white)
+                            }
+                            VStack {
+                                if dialogueStarts.contains(frame) { Circle().fill(.cyan).frame(width: 5, height: 5) }
+                                Spacer()
+                                if visemeFrames.contains(frame) { Circle().fill(.pink).frame(width: 5, height: 5) }
+                            }
+                            .padding(.vertical, 2)
                         }
-                    }
-                        .frame(minWidth: 2, maxWidth: .infinity, minHeight: 26)
+                        .frame(width: 8, height: 30)
                         .onTapGesture { playhead = frame }
+                    }
                 }
             }
             HStack {
@@ -1145,6 +1193,8 @@ private struct TimelineView: View {
     }
 
     private var keyframes: [Int] { shot.keyframeFrames(for: selectedLayerID) }
+    private var dialogueStarts: Set<Int> { Set(shot.dialogueCues.map(\.startFrame)) }
+    private var visemeFrames: Set<Int> { Set(shot.dialogueCues.flatMap(\.visemes).map(\.frame)) }
 
     private func moveToKeyframe(forward: Bool) {
         if forward {

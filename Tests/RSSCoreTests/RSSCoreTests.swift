@@ -414,6 +414,19 @@ import Testing
     #expect(visemes.allSatisfy { (10...20).contains($0.frame) })
 }
 
+@Test func subtitleExporterOffsetsDialogueAcrossShots() {
+    let actor = CharacterBible(name: "Mina")
+    var first = Shot(name: "A", frameCount: 24)
+    first.dialogueCues = [DialogueCue(characterID: actor.id, text: "Hello", startFrame: 0, endFrame: 11)]
+    var second = Shot(name: "B", frameCount: 24)
+    second.dialogueCues = [DialogueCue(text: "World", startFrame: 12, endFrame: 23)]
+    let project = RSSProject(name: "Subs", frameRate: FrameRate(24), characters: [actor], shots: [first, second])
+
+    let srt = SubtitleExporter().contents(for: project)
+    #expect(srt.contains("00:00:00,000 --> 00:00:00,500\nMina: Hello"))
+    #expect(srt.contains("00:00:01,500 --> 00:00:02,000\nWorld"))
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)
