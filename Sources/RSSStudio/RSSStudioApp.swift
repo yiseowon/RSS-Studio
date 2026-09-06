@@ -53,7 +53,7 @@ private struct BackendSettingsView: View {
             LabeledContent("Variant", value: "4-bit · local · low-memory")
         }
         .formStyle(.grouped)
-        .frame(width: 620, height: 300)
+        .frame(width: 620, height: 360)
         .padding()
     }
 }
@@ -553,7 +553,8 @@ private struct LayerInspector: View {
               let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
         let originalLayer = shot.layers[index]
         let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
-        let request = ImageEditRequest(sourceData: sourceData, maskData: mask, prompt: editPrompt, width: 1024, height: 1024, steps: 20, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let dimensions = editDimensions(for: sourceData)
+        let request = ImageEditRequest(sourceData: sourceData, maskData: mask, prompt: editPrompt, width: dimensions.width, height: dimensions.height, steps: 20, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
         Task {
             do {
@@ -571,6 +572,13 @@ private struct LayerInspector: View {
             }
             isAIEditing = false
         }
+    }
+
+    private func editDimensions(for data: Data) -> (width: Int, height: Int) {
+        guard let image = NSBitmapImageRep(data: data) else { return (1024, 1024) }
+        let scale = min(1024 / Double(max(image.pixelsWide, image.pixelsHigh)), 1)
+        func aligned(_ value: Int) -> Int { max(16, Int((Double(value) * scale / 16).rounded()) * 16) }
+        return (aligned(image.pixelsWide), aligned(image.pixelsHigh))
     }
 
     private func duplicateLayer(_ id: UUID) {
