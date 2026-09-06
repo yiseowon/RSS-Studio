@@ -392,6 +392,21 @@ import Testing
     #expect(try ProjectStore().decode(ProjectStore().encode(project)).shots[0].audioClips == shot.audioClips)
 }
 
+@Test func dialogueCueValidatesReferencesAndTrimsVisemes() throws {
+    let character = CharacterBible(name: "Mina")
+    let source = AssetReference(name: "Line", relativePath: "Assets/line.wav")
+    let audio = AudioClip(name: "Line", source: source, startFrame: 0, frameCount: 48)
+    let cue = DialogueCue(characterID: character.id, text: "Hello", startFrame: 10, endFrame: 60, audioClipID: audio.id, visemes: [VisemeCue(frame: 12, shape: "A"), VisemeCue(frame: 55, shape: "O")])
+    var shot = Shot(name: "SH010", frameCount: 72, audioClips: [audio], dialogueCues: [cue])
+    shot.resize(to: 48)
+    #expect(shot.dialogueCues[0].endFrame == 47)
+    #expect(shot.dialogueCues[0].visemes.map(\.shape) == ["A"])
+    try RSSProject(name: "Dialogue", characters: [character], shots: [shot]).validate()
+
+    shot.dialogueCues[0].audioClipID = UUID()
+    #expect(throws: ProjectValidationError.self) { try RSSProject(name: "Invalid", characters: [character], shots: [shot]).validate() }
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)

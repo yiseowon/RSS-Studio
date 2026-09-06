@@ -390,6 +390,42 @@ public struct AudioClip: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public struct VisemeCue: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var frame: Int
+    public var shape: String
+    public var weight: Double
+
+    public init(id: UUID = UUID(), frame: Int, shape: String, weight: Double = 1) {
+        self.id = id
+        self.frame = frame
+        self.shape = shape
+        self.weight = min(max(weight, 0), 1)
+    }
+}
+
+public struct DialogueCue: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var characterID: UUID?
+    public var text: String
+    public var language: String
+    public var startFrame: Int
+    public var endFrame: Int
+    public var audioClipID: UUID?
+    public var visemes: [VisemeCue]
+
+    public init(id: UUID = UUID(), characterID: UUID? = nil, text: String, language: String = "ko", startFrame: Int, endFrame: Int, audioClipID: UUID? = nil, visemes: [VisemeCue] = []) {
+        self.id = id
+        self.characterID = characterID
+        self.text = text
+        self.language = language
+        self.startFrame = startFrame
+        self.endFrame = endFrame
+        self.audioClipID = audioClipID
+        self.visemes = visemes
+    }
+}
+
 public struct Take: Codable, Hashable, Sendable, Identifiable {
     public enum Status: String, Codable, Sendable { case queued, rendering, completed, failed }
 
@@ -443,10 +479,11 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var xSheet: XSheet
     public var constraints: [InteractionConstraint]
     public var audioClips: [AudioClip]
+    public var dialogueCues: [DialogueCue]
     public var takes: [Take]
     public var preferredRendererID: String?
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -456,11 +493,12 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.xSheet = xSheet
         self.constraints = constraints
         self.audioClips = audioClips
+        self.dialogueCues = dialogueCues
         self.takes = takes
         self.preferredRendererID = preferredRendererID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, takes, preferredRendererID }
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, takes, preferredRendererID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -472,6 +510,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         xSheet = try values.decodeIfPresent(XSheet.self, forKey: .xSheet) ?? .init()
         constraints = try values.decodeIfPresent([InteractionConstraint].self, forKey: .constraints) ?? []
         audioClips = try values.decodeIfPresent([AudioClip].self, forKey: .audioClips) ?? []
+        dialogueCues = try values.decodeIfPresent([DialogueCue].self, forKey: .dialogueCues) ?? []
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
     }
@@ -505,6 +544,11 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             guard let subject = layerIDs[constraint.subjectLayerID], let object = layerIDs[constraint.objectLayerID] else { return nil }
             return InteractionConstraint(subjectLayerID: subject, subjectAnchor: constraint.subjectAnchor, objectLayerID: object, objectAnchor: constraint.objectAnchor, startFrame: constraint.startFrame, endFrame: constraint.endFrame, maintainsContact: constraint.maintainsContact)
         }
+        let copiedAudio = audioClips.map { AudioClip(name: $0.name, source: $0.source, startFrame: $0.startFrame, frameCount: $0.frameCount, gain: $0.gain, isMuted: $0.isMuted) }
+        let audioIDs = Dictionary(uniqueKeysWithValues: zip(audioClips.map(\.id), copiedAudio.map(\.id)))
+        let copiedDialogue = dialogueCues.map { cue in
+            DialogueCue(characterID: cue.characterID, text: cue.text, language: cue.language, startFrame: cue.startFrame, endFrame: cue.endFrame, audioClipID: cue.audioClipID.flatMap { audioIDs[$0] }, visemes: cue.visemes.map { VisemeCue(frame: $0.frame, shape: $0.shape, weight: $0.weight) })
+        }
         return Shot(
             name: name ?? "\(self.name) Copy",
             frameCount: frameCount,
@@ -512,7 +556,8 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             tracks: copiedTracks,
             xSheet: copiedXSheet,
             constraints: copiedConstraints,
-            audioClips: audioClips.map { AudioClip(name: $0.name, source: $0.source, startFrame: $0.startFrame, frameCount: $0.frameCount, gain: $0.gain, isMuted: $0.isMuted) },
+            audioClips: copiedAudio,
+            dialogueCues: copiedDialogue,
             preferredRendererID: preferredRendererID
         )
     }
@@ -572,6 +617,12 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         for index in audioClips.indices {
             audioClips[index].frameCount = min(audioClips[index].frameCount, newFrameCount - audioClips[index].startFrame)
         }
+        dialogueCues.removeAll { $0.startFrame >= newFrameCount }
+        for index in dialogueCues.indices {
+            let endFrame = min(dialogueCues[index].endFrame, newFrameCount - 1)
+            dialogueCues[index].endFrame = endFrame
+            dialogueCues[index].visemes.removeAll { $0.frame > endFrame }
+        }
     }
 
     public func keyframeFrames(for layerID: UUID?) -> [Int] {
@@ -618,6 +669,7 @@ public enum ProjectValidationError: LocalizedError, Equatable {
     case invalidConstraint(shot: String)
     case multiplePromotedTakes(shot: String)
     case invalidAudioClip(shot: String)
+    case invalidDialogueCue(shot: String)
 
     public var errorDescription: String? {
         switch self {
@@ -635,6 +687,8 @@ public enum ProjectValidationError: LocalizedError, Equatable {
             "\(shot) has more than one promoted take."
         case .invalidAudioClip(let shot):
             "An audio clip in \(shot) is outside the shot duration."
+        case .invalidDialogueCue(let shot):
+            "A dialogue cue in \(shot) has invalid timing or references."
         }
     }
 }
@@ -653,6 +707,14 @@ public extension RSSProject {
             guard shot.audioClips.allSatisfy({ $0.startFrame >= 0 && $0.frameCount > 0 && $0.startFrame + $0.frameCount <= shot.frameCount }) else {
                 throw ProjectValidationError.invalidAudioClip(shot: shot.name)
             }
+            let audioIDs = Set(shot.audioClips.map(\.id))
+            let characterIDs = Set(characters.map(\.id))
+            guard shot.dialogueCues.allSatisfy({ cue in
+                cue.startFrame >= 0 && cue.startFrame <= cue.endFrame && cue.endFrame < shot.frameCount
+                    && (cue.audioClipID == nil || audioIDs.contains(cue.audioClipID!))
+                    && (cue.characterID == nil || characterIDs.contains(cue.characterID!))
+                    && cue.visemes.allSatisfy { cue.startFrame <= $0.frame && $0.frame <= cue.endFrame }
+            }) else { throw ProjectValidationError.invalidDialogueCue(shot: shot.name) }
             guard shot.tracks.allSatisfy({ track in
                 if case .layer(let id) = track.target { return layerIDs.contains(id) }
                 return true

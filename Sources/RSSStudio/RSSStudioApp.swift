@@ -137,7 +137,7 @@ private struct EditorView: View {
             }
         } detail: {
             if let index = selectedShotIndex {
-                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, frameRate: project.frameRate)
+                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, frameRate: project.frameRate, characters: project.characters)
             } else {
                 ContentUnavailableView("Select a shot", systemImage: "film")
             }
@@ -304,6 +304,7 @@ private struct LayerInspector: View {
     @Binding var selectedLayerID: UUID?
     @Binding var playhead: Int
     let frameRate: FrameRate
+    let characters: [CharacterBible]
     @State private var isImporting = false
     @State private var isImportingAudio = false
     @State private var importError: String?
@@ -410,6 +411,8 @@ private struct LayerInspector: View {
             InteractionEditor(shot: $shot, frame: playhead)
             Divider()
             AudioClipEditor(shot: $shot)
+            Divider()
+            DialogueEditor(shot: $shot, characters: characters, frame: playhead)
             Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
@@ -583,6 +586,58 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct DialogueEditor: View {
+    @Binding var shot: Shot
+    let characters: [CharacterBible]
+    let frame: Int
+    @State private var text = ""
+    @State private var characterID: UUID?
+    @State private var audioClipID: UUID?
+
+    var body: some View {
+        GroupBox("Dialogue / Lip Sync") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Picker("Speaker", selection: $characterID) {
+                        Text("Unassigned").tag(UUID?.none)
+                        ForEach(characters) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    TextField("Dialogue", text: $text).textFieldStyle(.roundedBorder)
+                    Picker("Audio", selection: $audioClipID) {
+                        Text("No audio").tag(UUID?.none)
+                        ForEach(shot.audioClips) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    Button("Add Cue", systemImage: "captions.bubble") { addCue() }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                ForEach(shot.dialogueCues) { cue in
+                    HStack {
+                        Text(speakerName(cue.characterID)).font(.caption).bold()
+                        Text(cue.text).lineLimit(1)
+                        Spacer()
+                        Text("F\(cue.startFrame + 1)–\(cue.endFrame + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        Text("\(cue.visemes.count) visemes").font(.caption).foregroundStyle(.secondary)
+                        Button("Delete", systemImage: "trash", role: .destructive) { shot.dialogueCues.removeAll { $0.id == cue.id } }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+            }
+        }
+        .padding(8)
+    }
+
+    private func addCue() {
+        let linkedClip = shot.audioClips.first { $0.id == audioClipID }
+        let end = min(linkedClip.map { $0.startFrame + $0.frameCount - 1 } ?? (frame + 23), shot.frameCount - 1)
+        shot.dialogueCues.append(DialogueCue(characterID: characterID, text: text, startFrame: frame, endFrame: max(frame, end), audioClipID: audioClipID))
+        text = ""
+    }
+
+    private func speakerName(_ id: UUID?) -> String {
+        characters.first { $0.id == id }?.name ?? "Unassigned"
     }
 }
 

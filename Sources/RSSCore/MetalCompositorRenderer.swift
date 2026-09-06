@@ -109,7 +109,7 @@ public struct MetalCompositorRenderer: ShotRenderer {
     }
 
     private static func renderShot(from plan: RenderPlan) -> Shot {
-        Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints, audioClips: plan.audioClips)
+        Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints, audioClips: plan.audioClips, dialogueCues: plan.dialogueCues)
     }
 
     private static func muxAudioIfNeeded(_ video: RenderResult, request: RenderRequest) async throws -> RenderResult {
