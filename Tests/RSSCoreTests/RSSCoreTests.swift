@@ -24,6 +24,16 @@ import Testing
     #expect(renderer.id == "local.manifest")
 }
 
+@Test func routerPrefersDepthCapableBackendWhenGuidanceExists() async throws {
+    let router = RenderRouter()
+    await router.register(TestRenderer(id: "plain", capabilities: [.imageEdit]))
+    await router.register(TestRenderer(id: "depth", capabilities: [.imageEdit, .depth]))
+    var project = RSSProject.starter
+    project.shots[0].layers[0].depth = AssetReference(name: "Depth", relativePath: "Assets/depth.png")
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory)
+    #expect(try await router.renderer(for: request).id == "depth")
+}
+
 @Test func manifestRendererProducesBackendContract() async throws {
     let router = RenderRouter()
     await router.register(ManifestRenderer())
@@ -131,6 +141,21 @@ import Testing
     #expect((pixels.colorAt(x: 16, y: 32)?.redComponent ?? 0) > 0.8)
     #expect((pixels.colorAt(x: 48, y: 32)?.redComponent ?? 1) < 0.2)
     #expect(sourceData == CIContext().pngRepresentation(of: sourceImage, format: .RGBA8, colorSpace: colorSpace))
+}
+
+@Test func metalCompositorAppliesCameraPanToWholeScene() throws {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let sourceImage = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+    let sourceData = CIContext().pngRepresentation(of: sourceImage, format: .RGBA8, colorSpace: colorSpace)!
+    let source = AssetReference(name: "Red", relativePath: "Assets/red.png")
+    let layer = Layer(name: "Red", kind: .character, source: source)
+    let camera = Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: 0, values: ["x": 20, "y": 0, "zoom": 1, "rotation": 0])])
+    let project = RSSProject(name: "Camera", canvas: Canvas(width: 64, height: 64), shots: [Shot(name: "SH010", layers: [layer], tracks: [camera])])
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory, assets: ["red.png": sourceData])
+    let frame = try MetalCompositorRenderer.compositeFrame(request, frameNumber: 0)
+    let bitmap = NSBitmapImageRep(cgImage: CIContext().createCGImage(frame, from: CGRect(x: 0, y: 0, width: 64, height: 64))!)
+    #expect((bitmap.colorAt(x: 4, y: 32)?.redComponent ?? 0) > 0.8)
+    #expect((bitmap.colorAt(x: 60, y: 32)?.redComponent ?? 1) < 0.2)
 }
 
 @Test func cameraTracksAndInteractionConstraintsValidate() throws {
@@ -260,4 +285,16 @@ import Testing
     #expect(added != png)
     let erased = try editor.applying(points: [MaskPoint(x: 0.5, y: 0.5, label: .background)], radius: 0.2, mode: .erase, to: added)
     #expect(erased != added)
+}
+
+private struct TestRenderer: ShotRenderer {
+    let id: String
+    var displayName: String { id }
+    let capabilities: Set<RendererCapability>
+
+    func canRender(_ request: RenderRequest) async -> Bool { true }
+
+    func render(_ request: RenderRequest) async throws -> RenderResult {
+        RenderResult(rendererID: id, outputURL: request.outputDirectory, elapsed: .zero)
+    }
 }

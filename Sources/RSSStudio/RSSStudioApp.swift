@@ -61,6 +61,7 @@ private struct EditorView: View {
     @State private var selectedLayerID: UUID?
     @State private var playhead = 0
     @State private var canvasTool = CanvasTool.foreground
+    @State private var showsDepth = false
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
 
@@ -139,7 +140,7 @@ private struct EditorView: View {
         switch selection {
         case .shot:
             if let index = selectedShotIndex {
-                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool)
+                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth)
                     .navigationTitle(project.shots[index].name)
                     .toolbar {
                         Picker("Mask Tool", selection: $canvasTool) {
@@ -149,6 +150,8 @@ private struct EditorView: View {
                             Text("Erase Brush").tag(CanvasTool.brushErase)
                         }
                         .pickerStyle(.segmented)
+                        Toggle("Depth", systemImage: "mountain.2", isOn: $showsDepth)
+                            .disabled(selectedLayerDepth == nil)
                     }
             }
         case .character(let id):
@@ -164,6 +167,11 @@ private struct EditorView: View {
         case nil:
             ContentUnavailableView("Select a project item", systemImage: "sidebar.left")
         }
+    }
+
+    private var selectedLayerDepth: AssetReference? {
+        guard let index = selectedShotIndex, let selectedLayerID else { return nil }
+        return project.shots[index].layers.first { $0.id == selectedLayerID }?.depth
     }
 
     private func render(_ quality: RenderQuality) {
@@ -218,14 +226,17 @@ private struct LayerInspector: View {
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
+    @State private var rendererChoices = [RendererChoice.metal, .manifest]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TextField("Preferred Renderer ID", text: Binding(
-                get: { shot.preferredRendererID ?? "" },
-                set: { shot.preferredRendererID = $0.isEmpty ? nil : $0 }
-            ))
-            .textFieldStyle(.roundedBorder)
+            Picker("Renderer", selection: $shot.preferredRendererID) {
+                Text("Automatic").tag(String?.none)
+                ForEach(rendererChoices) { choice in
+                    Text(choice.name).tag(Optional(choice.id))
+                }
+            }
+            .pickerStyle(.menu)
             .padding(8)
             List(selection: $selectedLayerID) {
                 Section("Layers") {
@@ -275,8 +286,12 @@ private struct LayerInspector: View {
                 }
                 .padding(.horizontal, 8)
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.depth != nil {
-                    Label("Depth map ready", systemImage: "checkmark.circle.fill")
-                        .font(.caption).foregroundStyle(.green).padding(.horizontal, 8)
+                    HStack {
+                        Label("Depth map ready", systemImage: "checkmark.circle.fill")
+                            .font(.caption).foregroundStyle(.green)
+                        Button("Delete Depth", systemImage: "trash", role: .destructive) { deleteDepth(layerID: selectedLayerID) }
+                    }
+                    .padding(.horizontal, 8)
                 }
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.approval == .generated {
                     HStack {
@@ -286,6 +301,9 @@ private struct LayerInspector: View {
                     .padding(.horizontal, 8)
                 }
             }
+            Divider()
+            CameraKeyframeEditor(shot: $shot, frame: playhead)
+                .id("camera-\(playhead)")
             Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
@@ -329,6 +347,7 @@ private struct LayerInspector: View {
         } message: {
             Text(importError ?? "Unknown error")
         }
+        .task { rendererChoices = RendererChoice.installed() }
     }
 
     private func segment(layerID: UUID) {
@@ -374,6 +393,9 @@ private struct LayerInspector: View {
                 let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
                 let name = "\(UUID().uuidString)-depth.png"
                 assets[name] = result.depthMapData
+                if let previous = shot.layers[index].depth {
+                    assets.removeValue(forKey: URL(filePath: previous.relativePath).lastPathComponent)
+                }
                 shot.layers[index].depth = AssetReference(name: "\(source.name) Depth", relativePath: "Assets/\(name)")
             } catch {
                 importError = error.localizedDescription
@@ -382,11 +404,82 @@ private struct LayerInspector: View {
         }
     }
 
+    private func deleteDepth(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }), let depth = shot.layers[index].depth else { return }
+        assets.removeValue(forKey: URL(filePath: depth.relativePath).lastPathComponent)
+        shot.layers[index].depth = nil
+    }
+
     private func reject(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         if let mask = shot.layers[index].mask { assets.removeValue(forKey: URL(filePath: mask.relativePath).lastPathComponent) }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct CameraKeyframeEditor: View {
+    @Binding var shot: Shot
+    let frame: Int
+    @State private var x = 0.0
+    @State private var y = 0.0
+    @State private var zoom = 1.0
+    @State private var rotation = 0.0
+
+    var body: some View {
+        GroupBox("Camera • F\(frame + 1)") {
+            HStack {
+                cameraField("Pan X", $x)
+                cameraField("Pan Y", $y)
+                cameraField("Zoom", $zoom)
+                cameraField("Rotation", $rotation)
+                Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
+            }
+        }
+        .padding(8)
+        .onAppear(perform: loadValues)
+    }
+
+    private func cameraField(_ title: String, _ value: Binding<Double>) -> some View {
+        TextField(title, value: value, format: .number.precision(.fractionLength(0...2)))
+            .textFieldStyle(.roundedBorder)
+            .frame(minWidth: 55)
+    }
+
+    private func loadValues() {
+        let values = shot.tracks.first { $0.target == .camera }?.values(at: frame) ?? [:]
+        x = values["x"] ?? 0
+        y = values["y"] ?? 0
+        zoom = values["zoom"] ?? 1
+        rotation = values["rotation"] ?? 0
+    }
+
+    private func setKeyframe() {
+        let values = ["x": x, "y": y, "zoom": max(zoom, 0.01), "rotation": rotation]
+        if let index = shot.tracks.firstIndex(where: { $0.target == .camera }) {
+            shot.tracks[index].keyframes.removeAll { $0.frame == frame }
+            shot.tracks[index].keyframes.append(Keyframe(frame: frame, values: values, interpolation: .easeInOut))
+        } else {
+            shot.tracks.append(Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: frame, values: values, interpolation: .easeInOut)]))
+        }
+    }
+}
+
+private struct RendererChoice: Identifiable {
+    let id: String
+    let name: String
+
+    static let metal = RendererChoice(id: "local.metal-compositor", name: "Metal Layer Compositor")
+    static let manifest = RendererChoice(id: "local.manifest", name: "Manifest Preview")
+
+    static func installed() -> [RendererChoice] {
+        var choices = [metal, manifest]
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return choices }
+        let directory = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
+        if let plugins = try? RendererPluginManifest.load(from: directory) {
+            choices += plugins.map { RendererChoice(id: $0.manifest.id, name: $0.manifest.displayName) }
+        }
+        return choices
     }
 }
 
@@ -449,6 +542,7 @@ private struct CanvasPreview: View {
     let canvas: RSSCore.Canvas
     let selectedLayerID: UUID?
     let tool: CanvasTool
+    let showsDepth: Bool
 
     var body: some View {
         GeometryReader { geometry in
@@ -466,6 +560,9 @@ private struct CanvasPreview: View {
                             .rotationEffect(.degrees(values["rotation"] ?? 0))
                             .offset(x: values["x"] ?? 0, y: -(values["y"] ?? 0))
                             .opacity(layer.opacity * (values["opacity"] ?? 1))
+                            .scaleEffect(cameraValues["zoom"] ?? 1)
+                            .rotationEffect(.degrees(cameraValues["rotation"] ?? 0))
+                            .offset(x: -(cameraValues["x"] ?? 0), y: cameraValues["y"] ?? 0)
                     }
                 }
                 if let layer = shot.layers.first(where: { $0.id == selectedLayerID }) {
@@ -474,6 +571,19 @@ private struct CanvasPreview: View {
                         Circle().fill(point.label == .foreground ? .green : .red)
                             .frame(width: 12, height: 12)
                             .position(x: imageRect.minX + point.x * imageRect.width, y: imageRect.minY + point.y * imageRect.height)
+                    }
+                    if showsDepth,
+                       let depth = layer.depth,
+                       let data = assets[URL(filePath: depth.relativePath).lastPathComponent],
+                       let image = NSImage(data: data) {
+                        Image(nsImage: image)
+                            .resizable().scaledToFit()
+                            .opacity(0.72)
+                            .blendMode(.screen)
+                            .scaleEffect(cameraValues["zoom"] ?? 1)
+                            .rotationEffect(.degrees(cameraValues["rotation"] ?? 0))
+                            .offset(x: -(cameraValues["x"] ?? 0), y: cameraValues["y"] ?? 0)
+                            .allowsHitTesting(false)
                     }
                 }
                 if !shot.layers.contains(where: { $0.source != nil }) {
@@ -525,6 +635,10 @@ private struct CanvasPreview: View {
             if case .layer(let id) = $0.target { return id == layerID }
             return false
         }?.values(at: frame) ?? [:]
+    }
+
+    private var cameraValues: [String: Double] {
+        shot.tracks.first { $0.target == .camera }?.values(at: frame) ?? [:]
     }
 
     private func selectedImageRect(in size: CGSize) -> CGRect? {

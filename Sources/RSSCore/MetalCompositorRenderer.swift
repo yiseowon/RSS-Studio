@@ -152,6 +152,16 @@ public struct MetalCompositorRenderer: ShotRenderer {
             }
             result = image.composited(over: result)
         }
-        return result.cropped(to: bounds)
+        let camera = shot.tracks.first { $0.target == .camera }?.values(at: frameNumber) ?? [:]
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let zoom = max(camera["zoom"] ?? 1, 0.01)
+        let rotation = (camera["rotation"] ?? 0) * .pi / 180
+        result = result.transformed(by: .init(translationX: -center.x, y: -center.y))
+            .transformed(by: .init(rotationAngle: rotation).scaledBy(x: zoom, y: zoom))
+            .transformed(by: .init(
+                translationX: center.x - (camera["x"] ?? 0),
+                y: center.y - (camera["y"] ?? 0)
+            ))
+        return result.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
     }
 }

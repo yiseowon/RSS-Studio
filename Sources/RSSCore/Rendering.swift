@@ -156,9 +156,14 @@ public actor RenderRouter {
             guard let renderer = renderers[preferred] else { throw RenderError.rendererNotFound(preferred) }
             if await renderer.canRender(request) { return renderer }
         }
+        let guidance: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
+        var best: (renderer: any ShotRenderer, score: Int)?
         for id in registrationOrder {
-            if let renderer = renderers[id], await renderer.canRender(request) { return renderer }
+            guard let renderer = renderers[id], await renderer.canRender(request) else { continue }
+            let score = renderer.capabilities.intersection(guidance).count
+            if best == nil || score > best!.score { best = (renderer, score) }
         }
+        if let best { return best.renderer }
         throw RenderError.noRenderer
     }
 }
