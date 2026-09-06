@@ -123,6 +123,8 @@ private struct EditorView: View {
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
+                Button("Export Sequence", systemImage: "rectangle.stack.badge.play") { exportSequence() }
+                    .disabled(isRendering)
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {
@@ -269,6 +271,24 @@ private struct EditorView: View {
                     playhead += 1
                 }
             }
+        }
+    }
+
+    private func exportSequence() {
+        isRendering = true
+        renderStatus = "Exporting promoted takes…"
+        let snapshot = project
+        Task {
+            do {
+                let support = try FileManager.default.url(for: .moviesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let output = support.appending(path: "\(snapshot.name)-\(UUID().uuidString.prefix(8)).mov")
+                try await SequenceExporter().export(snapshot, to: output)
+                renderStatus = "Sequence export complete"
+                NSWorkspace.shared.activateFileViewerSelecting([output])
+            } catch {
+                renderStatus = error.localizedDescription
+            }
+            isRendering = false
         }
     }
 

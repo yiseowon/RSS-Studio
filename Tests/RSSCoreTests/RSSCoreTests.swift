@@ -166,6 +166,32 @@ import Testing
     #expect(abs(duration.seconds - 2) < 0.01)
 }
 
+@Test func sequenceExporterConcatenatesPromotedTakesInShotOrder() async throws {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let image = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let png = CIContext().pngRepresentation(of: image, format: .RGBA8, colorSpace: colorSpace)!
+    let reference = AssetReference(name: "Blue", relativePath: "Assets/blue.png")
+    let outputRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    var rendered: [Shot] = []
+    for number in 1...2 {
+        var shot = Shot(name: "SH0\(number)0", frameCount: 2, layers: [Layer(name: "Blue", kind: .background, source: reference)])
+        let project = RSSProject(name: "Part", canvas: Canvas(width: 64, height: 64), frameRate: FrameRate(1), shots: [shot])
+        let result = try await MetalCompositorRenderer().render(RenderRequest(project: project, shotID: shot.id, quality: .preview, outputDirectory: outputRoot, assets: ["blue.png": png]))
+        shot.takes = [Take(number: 1, rendererID: result.rendererID, status: .completed, outputRelativePath: result.outputURL.path, isPromoted: true)]
+        rendered.append(shot)
+    }
+    let sequence = outputRoot.appending(path: "sequence.mov")
+    try await SequenceExporter().export(RSSProject(name: "Sequence", canvas: Canvas(width: 64, height: 64), frameRate: FrameRate(1), shots: rendered), to: sequence)
+    let duration = try await AVURLAsset(url: sequence).load(.duration)
+    #expect(abs(duration.seconds - 4) < 0.01)
+}
+
+@Test func sequenceExporterRequiresPromotedTakeForEveryShot() async {
+    await #expect(throws: SequenceExportError.self) {
+        try await SequenceExporter().export(RSSProject.starter, to: FileManager.default.temporaryDirectory.appending(path: "missing.mov"))
+    }
+}
+
 @Test func metalCompositorAppliesLayerMaskWithoutChangingSource() throws {
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
