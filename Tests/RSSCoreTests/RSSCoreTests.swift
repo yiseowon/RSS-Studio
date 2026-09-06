@@ -369,6 +369,29 @@ import Testing
     #expect(hold.values(at: 5)["x"] == 0)
 }
 
+@Test func trackSetAndRemoveKeyframeKeepsUniqueSortedFrames() {
+    let layerID = UUID()
+    var track = Track(name: "Move", layerID: layerID, keyframes: [Keyframe(frame: 10, values: ["x": 1])])
+    track.setKeyframe(Keyframe(frame: 0, values: ["x": 0], interpolation: .hold))
+    track.setKeyframe(Keyframe(frame: 10, values: ["x": 2], interpolation: .linear))
+    #expect(track.keyframes.map(\.frame) == [0, 10])
+    #expect(track.keyframes[1].values["x"] == 2)
+    track.removeKeyframe(at: 0)
+    #expect(track.keyframes.map(\.frame) == [10])
+}
+
+@Test func shotKeyframeNavigationCombinesCameraAndSelectedLayer() {
+    let selected = Layer(name: "A", kind: .character)
+    let other = Layer(name: "B", kind: .prop)
+    let shot = Shot(name: "SH010", layers: [selected, other], tracks: [
+        Track(name: "A", layerID: selected.id, keyframes: [Keyframe(frame: 12, values: [:])]),
+        Track(name: "B", layerID: other.id, keyframes: [Keyframe(frame: 18, values: [:])]),
+        Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: 6, values: [:]), Keyframe(frame: 12, values: [:])])
+    ])
+    #expect(shot.keyframeFrames(for: selected.id) == [6, 12])
+    #expect(shot.keyframeFrames(for: other.id) == [6, 12, 18])
+}
+
 @Test func maskPointsAreNormalizedAndProcessorRequiresAPrompt() async {
     let point = MaskPoint(x: 2, y: -1, label: .foreground)
     #expect(point.x == 1)

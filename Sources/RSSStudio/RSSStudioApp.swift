@@ -670,6 +670,7 @@ private struct CameraKeyframeEditor: View {
     @State private var y = 0.0
     @State private var zoom = 1.0
     @State private var rotation = 0.0
+    @State private var interpolation = Interpolation.easeInOut
 
     var body: some View {
         GroupBox("Camera • F\(frame + 1)") {
@@ -678,7 +679,10 @@ private struct CameraKeyframeEditor: View {
                 cameraField("Pan Y", $y)
                 cameraField("Zoom", $zoom)
                 cameraField("Rotation", $rotation)
+                interpolationPicker
                 Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
+                Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                    .disabled(!hasKeyframe)
             }
         }
         .padding(8)
@@ -692,21 +696,34 @@ private struct CameraKeyframeEditor: View {
     }
 
     private func loadValues() {
-        let values = shot.tracks.first { $0.target == .camera }?.values(at: frame) ?? [:]
+        let track = shot.tracks.first { $0.target == .camera }
+        let values = track?.values(at: frame) ?? [:]
         x = values["x"] ?? 0
         y = values["y"] ?? 0
         zoom = values["zoom"] ?? 1
         rotation = values["rotation"] ?? 0
+        interpolation = track?.keyframes.first(where: { $0.frame == frame })?.interpolation ?? .easeInOut
     }
 
     private func setKeyframe() {
         let values = ["x": x, "y": y, "zoom": max(zoom, 0.01), "rotation": rotation]
         if let index = shot.tracks.firstIndex(where: { $0.target == .camera }) {
-            shot.tracks[index].keyframes.removeAll { $0.frame == frame }
-            shot.tracks[index].keyframes.append(Keyframe(frame: frame, values: values, interpolation: .easeInOut))
+            shot.tracks[index].setKeyframe(Keyframe(frame: frame, values: values, interpolation: interpolation))
         } else {
-            shot.tracks.append(Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: frame, values: values, interpolation: .easeInOut)]))
+            shot.tracks.append(Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: frame, values: values, interpolation: interpolation)]))
         }
+    }
+
+    private var hasKeyframe: Bool { shot.tracks.first { $0.target == .camera }?.keyframes.contains { $0.frame == frame } == true }
+
+    private var interpolationPicker: some View {
+        Picker("Interpolation", selection: $interpolation) {
+            ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
+        }.labelsHidden().frame(width: 90)
+    }
+
+    private func deleteKeyframe() {
+        if let index = shot.tracks.firstIndex(where: { $0.target == .camera }) { shot.tracks[index].removeKeyframe(at: frame) }
     }
 }
 
@@ -737,6 +754,7 @@ private struct LayerTransformEditor: View {
     @State private var scale = 1.0
     @State private var rotation = 0.0
     @State private var opacity = 1.0
+    @State private var interpolation = Interpolation.easeInOut
 
     var body: some View {
         GroupBox("Transform • F\(frame + 1)") {
@@ -746,7 +764,12 @@ private struct LayerTransformEditor: View {
                 numberField("Scale", $scale)
                 numberField("Rotation", $rotation)
                 numberField("Opacity", $opacity)
+                Picker("Interpolation", selection: $interpolation) {
+                    ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.labelsHidden().frame(width: 90)
                 Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
+                Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                    .disabled(!hasKeyframe)
             }
         }
         .padding(8)
@@ -767,16 +790,32 @@ private struct LayerTransformEditor: View {
         scale = values["scale"] ?? 1
         rotation = values["rotation"] ?? 0
         opacity = values["opacity"] ?? 1
+        interpolation = track.keyframes.first(where: { $0.frame == frame })?.interpolation ?? .easeInOut
     }
 
     private func setKeyframe() {
         let values = ["x": x, "y": y, "scale": scale, "rotation": rotation, "opacity": min(max(opacity, 0), 1)]
         if let trackIndex = shot.tracks.firstIndex(where: { if case .layer(let id) = $0.target { return id == layerID }; return false }) {
-            shot.tracks[trackIndex].keyframes.removeAll { $0.frame == frame }
-            shot.tracks[trackIndex].keyframes.append(Keyframe(frame: frame, values: values, interpolation: .easeInOut))
+            shot.tracks[trackIndex].setKeyframe(Keyframe(frame: frame, values: values, interpolation: interpolation))
         } else {
-            shot.tracks.append(Track(name: "Transform", layerID: layerID, keyframes: [Keyframe(frame: frame, values: values, interpolation: .easeInOut)]))
+            shot.tracks.append(Track(name: "Transform", layerID: layerID, keyframes: [Keyframe(frame: frame, values: values, interpolation: interpolation)]))
         }
+    }
+
+    private var hasKeyframe: Bool {
+        shot.tracks.first { if case .layer(let id) = $0.target { return id == layerID }; return false }?.keyframes.contains { $0.frame == frame } == true
+    }
+
+    private func deleteKeyframe() {
+        if let index = shot.tracks.firstIndex(where: { if case .layer(let id) = $0.target { return id == layerID }; return false }) {
+            shot.tracks[index].removeKeyframe(at: frame)
+        }
+    }
+}
+
+private extension Interpolation {
+    var label: String {
+        switch self { case .hold: "Hold"; case .linear: "Linear"; case .easeInOut: "Ease" }
     }
 }
 
@@ -924,14 +963,23 @@ private struct TimelineView: View {
             }
             HStack(spacing: 2) {
                 ForEach(0..<min(shot.frameCount, 48), id: \.self) { frame in
-                    Rectangle()
-                        .fill(frame == playhead ? Color.orange : frame.isMultiple(of: 6) ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2))
+                    ZStack {
+                        Rectangle()
+                            .fill(frame == playhead ? Color.orange : frame.isMultiple(of: 6) ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2))
+                        if keyframes.contains(frame) {
+                            Image(systemName: "diamond.fill").font(.system(size: 6)).foregroundStyle(.white)
+                        }
+                    }
                         .frame(minWidth: 2, maxWidth: .infinity, minHeight: 26)
                         .onTapGesture { playhead = frame }
                 }
             }
             HStack {
                 Text("\(shot.frameCount) frames").font(.caption).foregroundStyle(.secondary)
+                Button("Previous Keyframe", systemImage: "chevron.left.to.line") { moveToKeyframe(forward: false) }
+                    .labelStyle(.iconOnly).disabled(!keyframes.contains { $0 < playhead })
+                Button("Next Keyframe", systemImage: "chevron.right.to.line") { moveToKeyframe(forward: true) }
+                    .labelStyle(.iconOnly).disabled(!keyframes.contains { $0 > playhead })
                 Spacer()
                 Picker("Exposure", selection: $exposureLength) {
                     ForEach(1...4, id: \.self) { Text("\($0)s").tag($0) }
@@ -965,5 +1013,15 @@ private struct TimelineView: View {
               let source = shot.layers.first(where: { $0.id == layerID })?.source else { return }
         let count = min(exposureLength, shot.frameCount - playhead)
         shot.xSheet.setExposure(layerID: layerID, startFrame: playhead, frameCount: count, drawing: source)
+    }
+
+    private var keyframes: [Int] { shot.keyframeFrames(for: selectedLayerID) }
+
+    private func moveToKeyframe(forward: Bool) {
+        if forward {
+            if let frame = keyframes.first(where: { $0 > playhead }) { playhead = frame }
+        } else if let frame = keyframes.last(where: { $0 < playhead }) {
+            playhead = frame
+        }
     }
 }

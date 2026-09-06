@@ -296,6 +296,16 @@ public struct Track: Codable, Hashable, Sendable, Identifiable {
             result[key] = start + (end - start) * amount
         }
     }
+
+    public mutating func setKeyframe(_ keyframe: Keyframe) {
+        keyframes.removeAll { $0.frame == keyframe.frame }
+        keyframes.append(keyframe)
+        keyframes.sort { $0.frame < $1.frame }
+    }
+
+    public mutating func removeKeyframe(at frame: Int) {
+        keyframes.removeAll { $0.frame == frame }
+    }
 }
 
 public struct Exposure: Codable, Hashable, Sendable, Identifiable {
@@ -519,6 +529,15 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         for index in constraints.indices {
             constraints[index].endFrame = min(constraints[index].endFrame, newFrameCount - 1)
         }
+    }
+
+    public func keyframeFrames(for layerID: UUID?) -> [Int] {
+        let relevant = tracks.filter { track in
+            if track.target == .camera { return true }
+            if case .layer(let id) = track.target { return id == layerID }
+            return false
+        }
+        return Array(Set(relevant.flatMap { $0.keyframes.map(\.frame) })).sorted()
     }
 }
 
