@@ -39,10 +39,9 @@ public struct MetalCompositorRenderer: ShotRenderer {
     }
 
     static func compositeFrame(_ request: RenderRequest, frameNumber: Int) throws -> CIImage {
-        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
-            throw RenderError.shotNotFound(request.shotID)
-        }
-        let canvas = request.project.canvas
+        let plan = try RenderPlanCompiler().compile(request)
+        let shot = renderShot(from: plan)
+        let canvas = plan.canvas
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         var imageCache: [String: CIImage] = [:]
         return try composite(shot: shot, frameNumber: frameNumber, request: request, bounds: bounds, imageCache: &imageCache)
@@ -51,10 +50,9 @@ public struct MetalCompositorRenderer: ShotRenderer {
     private static func renderSynchronously(_ request: RenderRequest) throws -> RenderResult {
         let clock = ContinuousClock()
         let started = clock.now
-        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
-            throw RenderError.shotNotFound(request.shotID)
-        }
-        let canvas = request.project.canvas
+        let plan = try RenderPlanCompiler().compile(request)
+        let shot = renderShot(from: plan)
+        let canvas = plan.canvas
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         let context = MTLCreateSystemDefaultDevice().map(CIContext.init(mtlDevice:)) ?? CIContext()
 
@@ -107,6 +105,10 @@ public struct MetalCompositorRenderer: ShotRenderer {
             throw CompositeRenderError.cannotStartEncoding(writer.error?.localizedDescription ?? "Encoding failed")
         }
         return RenderResult(rendererID: "local.metal-compositor", outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+
+    private static func renderShot(from plan: RenderPlan) -> Shot {
+        Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints)
     }
 
     private static func composite(shot: Shot, frameNumber: Int, request: RenderRequest, bounds: CGRect, imageCache: inout [String: CIImage]) throws -> CIImage {

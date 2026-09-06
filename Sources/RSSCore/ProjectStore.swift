@@ -77,6 +77,22 @@ public struct ProjectArchive: Sendable {
             references += shot.layers.compactMap(\.mask)
             references += shot.layers.compactMap(\.depth)
             references += shot.xSheet.exposures.compactMap(\.drawing)
+            for plan in shot.takes.compactMap(\.renderPlan) {
+                references += plan.layers.compactMap(\.source)
+                references += plan.layers.compactMap(\.mask)
+                references += plan.layers.compactMap(\.depth)
+                references += plan.xSheet.exposures.compactMap(\.drawing)
+                for character in plan.characters {
+                    references += character.references.map(\.asset)
+                    references += character.structuredAsset.semanticLayers
+                    references += [character.structuredAsset.depth, character.structuredAsset.rig, character.structuredAsset.mesh].compactMap { $0 }
+                }
+                for location in plan.locations {
+                    references += location.references.map(\.asset)
+                    references += [location.layout, location.depth].compactMap { $0 }
+                }
+                for dimension in plan.style.dimensions { references += dimension.references.map(\.asset) }
+            }
         }
         return references
     }

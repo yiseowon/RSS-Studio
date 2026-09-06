@@ -15,10 +15,17 @@ public struct LayerRenderInstruction: Codable, Hashable, Sendable, Identifiable 
     public var id: UUID { layerID }
     public var layerID: UUID
     public var layerName: String
+    public var kind: LayerKind
+    public var lockPolicy: LockPolicy
+    public var opacity: Double
     public var mode: LayerRenderMode
     public var source: AssetReference?
     public var mask: AssetReference?
     public var depth: AssetReference?
+
+    public var layer: Layer {
+        Layer(id: layerID, name: layerName, kind: kind, source: source, lockPolicy: lockPolicy, opacity: opacity, mask: mask, depth: depth)
+    }
 }
 
 public struct RenderPlan: Codable, Hashable, Sendable {
@@ -52,7 +59,7 @@ public struct RenderPlanCompiler: Sendable {
             frameRate: request.project.frameRate,
             frameCount: shot.frameCount,
             layers: shot.layers.filter(\.isVisible).map {
-                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, mode: mode(for: $0.lockPolicy), source: $0.source, mask: $0.mask, depth: $0.depth)
+                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, kind: $0.kind, lockPolicy: $0.lockPolicy, opacity: $0.opacity, mode: mode(for: $0.lockPolicy), source: $0.source, mask: $0.mask, depth: $0.depth)
             },
             tracks: shot.tracks,
             xSheet: shot.xSheet,
@@ -88,6 +95,31 @@ public struct RenderRequest: Sendable {
         self.quality = quality
         self.outputDirectory = outputDirectory
         self.assets = assets
+    }
+
+    public init(plan: RenderPlan, rendererID: String? = nil, outputDirectory: URL, assets: [String: Data] = [:]) {
+        let shot = Shot(
+            id: plan.shotID,
+            name: "Retake",
+            frameCount: plan.frameCount,
+            layers: plan.layers.map(\.layer),
+            tracks: plan.tracks,
+            xSheet: plan.xSheet,
+            constraints: plan.constraints,
+            preferredRendererID: rendererID
+        )
+        var project = RSSProject(
+            id: plan.projectID,
+            name: "Retake",
+            canvas: plan.canvas,
+            frameRate: plan.frameRate,
+            characters: plan.characters,
+            locations: plan.locations,
+            style: plan.style,
+            shots: [shot]
+        )
+        project.schemaVersion = RSSProject.currentSchemaVersion
+        self.init(project: project, shotID: plan.shotID, quality: plan.quality, outputDirectory: outputDirectory, assets: assets)
     }
 
     public func data(for reference: AssetReference) -> Data? {

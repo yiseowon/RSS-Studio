@@ -359,8 +359,9 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     public var outputRelativePath: String?
     public var notes: String
     public var isPromoted: Bool
+    public var renderPlan: RenderPlan?
 
-    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false) {
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil) {
         self.id = id
         self.number = number
         self.rendererID = rendererID
@@ -369,9 +370,10 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         self.outputRelativePath = outputRelativePath
         self.notes = notes
         self.isPromoted = isPromoted
+        self.renderPlan = renderPlan
     }
 
-    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted }
+    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -383,6 +385,7 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         outputRelativePath = try values.decodeIfPresent(String.self, forKey: .outputRelativePath)
         notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
         isPromoted = try values.decodeIfPresent(Bool.self, forKey: .isPromoted) ?? false
+        renderPlan = try values.decodeIfPresent(RenderPlan.self, forKey: .renderPlan)
     }
 }
 

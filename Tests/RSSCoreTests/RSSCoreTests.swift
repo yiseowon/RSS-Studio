@@ -75,6 +75,29 @@ import Testing
     let instruction = try RenderPlanCompiler().compile(request).layers[0]
     #expect(instruction.mask == mask)
     #expect(instruction.depth == depth)
+    #expect(instruction.kind == .character)
+    #expect(instruction.opacity == 1)
+}
+
+@Test func takeRoundTripPreservesExactRenderPlanSnapshot() throws {
+    let project = RSSProject.starter
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .final, outputDirectory: FileManager.default.temporaryDirectory)
+    let plan = try RenderPlanCompiler().compile(request)
+    let take = Take(number: 1, rendererID: "local.metal-compositor", status: .completed, renderPlan: plan)
+    let decoded = try JSONDecoder.rss.decode(Take.self, from: JSONEncoder.rss.encode(take))
+    #expect(decoded.renderPlan == plan)
+    #expect(decoded.renderPlan?.layers.map(\.mode) == [.regenerateWithIdentity, .restoreOriginalPixels])
+}
+
+@Test func frozenRenderPlanReconstructsEquivalentRetakeRequest() throws {
+    var project = RSSProject.starter
+    project.shots[0].layers[0].opacity = 0.42
+    project.shots[0].tracks = [Track(name: "Camera", target: .camera, keyframes: [Keyframe(frame: 0, values: ["zoom": 1.2])])]
+    let original = RenderRequest(project: project, shotID: project.shots[0].id, quality: .final, outputDirectory: FileManager.default.temporaryDirectory)
+    let plan = try RenderPlanCompiler().compile(original)
+    let retake = RenderRequest(plan: plan, rendererID: "local.metal-compositor", outputDirectory: FileManager.default.temporaryDirectory)
+    #expect(try RenderPlanCompiler().compile(retake) == plan)
+    #expect(retake.project.shots[0].preferredRendererID == "local.metal-compositor")
 }
 
 @Test func projectPackageCarriesAssetsAndReadsLegacyJSON() throws {
@@ -113,6 +136,18 @@ import Testing
     let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
     #expect(decoded.assets["shared.png"] == Data([1]))
     #expect(decoded.assets["orphan.png"] == nil)
+}
+
+@Test func projectPackageRetainsAssetsReferencedOnlyByTakeSnapshot() throws {
+    let source = AssetReference(name: "Historical", relativePath: "Assets/history.png")
+    let renderedProject = RSSProject(name: "Then", shots: [Shot(name: "SH010", layers: [Layer(name: "Old", kind: .character, source: source)])])
+    let request = RenderRequest(project: renderedProject, shotID: renderedProject.shots[0].id, quality: .final, outputDirectory: FileManager.default.temporaryDirectory)
+    let plan = try RenderPlanCompiler().compile(request)
+    let take = Take(number: 1, rendererID: "test", status: .completed, renderPlan: plan)
+    let current = RSSProject(name: "Now", shots: [Shot(name: "SH010", takes: [take])])
+    let archive = ProjectArchive(project: current, assets: ["history.png": Data([1, 2, 3])])
+    let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
+    #expect(decoded.assets["history.png"] == Data([1, 2, 3]))
 }
 
 @Test func metalCompositorProducesPlayableMovie() async throws {

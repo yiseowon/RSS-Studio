@@ -219,6 +219,11 @@ private struct EditorView: View {
                 }
                 let output = try renderDirectory(projectID: requestProject.id, shotID: shotID)
                 let request = RenderRequest(project: requestProject, shotID: shotID, quality: quality, outputDirectory: output, assets: assets)
+                let plan = try RenderPlanCompiler().compile(request)
+                if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
+                   let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
+                    project.shots[currentShot].takes[takeIndex].renderPlan = plan
+                }
                 let result = try await ShotEngine(router: router).render(request)
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
@@ -464,6 +469,10 @@ private struct TakeRow: View {
             }
             TextField("Take notes", text: $take.notes)
                 .textFieldStyle(.roundedBorder)
+            if let plan = take.renderPlan {
+                Text("\(plan.quality.rawValue.capitalized) · \(plan.frameCount) frames · \(plan.layers.count) layers · \(plan.tracks.count) tracks")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 3)
     }
