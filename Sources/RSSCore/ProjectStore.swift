@@ -64,6 +64,7 @@ public struct ProjectArchive: Sendable {
         for dimension in project.style.dimensions { references += dimension.references.map(\.asset) }
         for shot in project.shots {
             references += shot.layers.compactMap(\.source)
+            references += shot.layers.compactMap(\.mask)
             references += shot.xSheet.exposures.compactMap(\.drawing)
         }
         for reference in references {

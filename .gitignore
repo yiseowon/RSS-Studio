@@ -1,6 +1,9 @@
 .build/
 .venv/
 work/
+task_plan.md
+findings.md
+progress.md
 .swiftpm/
 DerivedData/
 *.xcuserstate

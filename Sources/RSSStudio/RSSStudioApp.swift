@@ -24,6 +24,7 @@ private struct EditorView: View {
     @State private var selection: SidebarSelection?
     @State private var selectedLayerID: UUID?
     @State private var playhead = 0
+    @State private var maskPointLabel = MaskPointLabel.foreground
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
 
@@ -101,8 +102,17 @@ private struct EditorView: View {
     @ViewBuilder private var content: some View {
         switch selection {
         case .shot:
-            CanvasPreview(shot: selectedShotIndex.map { project.shots[$0] }, frame: playhead, assets: assets, canvas: project.canvas)
-                .navigationTitle(selectedShotIndex.map { project.shots[$0].name } ?? "Canvas")
+            if let index = selectedShotIndex {
+                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: assets, canvas: project.canvas, selectedLayerID: selectedLayerID, pointLabel: maskPointLabel)
+                    .navigationTitle(project.shots[index].name)
+                    .toolbar {
+                        Picker("Mask Point", selection: $maskPointLabel) {
+                            Text("Foreground").tag(MaskPointLabel.foreground)
+                            Text("Background").tag(MaskPointLabel.background)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+            }
         case .character(let id):
             if let index = project.characters.firstIndex(where: { $0.id == id }) {
                 CharacterBibleEditor(character: $project.characters[index])
@@ -168,6 +178,7 @@ private struct LayerInspector: View {
     @Binding var playhead: Int
     @State private var isImporting = false
     @State private var importError: String?
+    @State private var isSegmenting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -212,6 +223,15 @@ private struct LayerInspector: View {
             if let selectedLayerID {
                 LayerTransformEditor(shot: $shot, layerID: selectedLayerID, frame: playhead)
                     .id("\(selectedLayerID)-\(playhead)")
+                HStack {
+                    Button("Segment with SAM", systemImage: "wand.and.stars") { segment(layerID: selectedLayerID) }
+                        .disabled(isSegmenting || shot.layers.first(where: { $0.id == selectedLayerID })?.maskPoints.isEmpty != false)
+                    Button("Clear Points") {
+                        if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) { shot.layers[index].maskPoints = [] }
+                    }
+                    if isSegmenting { ProgressView().controlSize(.small) }
+                }
+                .padding(.horizontal, 8)
             }
             Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
@@ -255,6 +275,40 @@ private struct LayerInspector: View {
             Button("OK") { importError = nil }
         } message: {
             Text(importError ?? "Unknown error")
+        }
+    }
+
+    private func segment(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }),
+              let source = shot.layers[index].source,
+              let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let processor = SAM21MLXProcessor(
+            pythonURL: root.appending(path: ".venv/bin/python"),
+            workerURL: root.appending(path: "Backends/SAM21MLX/worker.py"),
+            sourceRoot: root.appending(path: "work/vendor/sam2.1_mlx/src"),
+            weightsURL: root.appending(path: "work/vendor/sam2.1_mlx/weights/sam2.1_hiera_small.safetensors")
+        )
+        let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let request = AssetProcessRequest(source: source, sourceData: sourceData, points: shot.layers[index].maskPoints, outputDirectory: output)
+        isSegmenting = true
+        Task {
+            do {
+                let result = try await processor.process(request)
+                let token = UUID().uuidString
+                let maskName = "\(token)-mask.png"
+                let cutoutName = "\(token)-cutout.png"
+                assets[maskName] = result.maskData
+                assets[cutoutName] = result.cutoutData
+                let mask = AssetReference(name: "\(source.name) Mask", relativePath: "Assets/\(maskName)")
+                let cutout = AssetReference(name: "\(source.name) Cutout", relativePath: "Assets/\(cutoutName)")
+                let newLayer = Layer(name: cutout.name, kind: shot.layers[index].kind, source: cutout, lockPolicy: .layer, mask: mask)
+                shot.layers.insert(newLayer, at: index)
+                selectedLayerID = newLayer.id
+            } catch {
+                importError = error.localizedDescription
+            }
+            isSegmenting = false
         }
     }
 }
@@ -312,19 +366,21 @@ private struct LayerTransformEditor: View {
 }
 
 private struct CanvasPreview: View {
-    let shot: Shot?
+    @Binding var shot: Shot
     let frame: Int
     let assets: [String: Data]
     let canvas: RSSCore.Canvas
+    let selectedLayerID: UUID?
+    let pointLabel: MaskPointLabel
 
     var body: some View {
         GeometryReader { geometry in
             let size = fittedSize(in: geometry.size)
             ZStack {
                 Color.black
-                ForEach((shot?.layers ?? []).reversed()) { layer in
+                ForEach(shot.layers.reversed()) { layer in
                     if layer.isVisible,
-                       let source = shot?.xSheet.drawing(for: layer.id, at: frame) ?? layer.source,
+                       let source = shot.xSheet.drawing(for: layer.id, at: frame) ?? layer.source,
                        let data = assets[URL(filePath: source.relativePath).lastPathComponent],
                        let image = NSImage(data: data) {
                         let values = trackValues(for: layer.id)
@@ -337,7 +393,15 @@ private struct CanvasPreview: View {
                             .opacity(layer.opacity * (values["opacity"] ?? 1))
                     }
                 }
-                if shot?.layers.contains(where: { $0.source != nil }) != true {
+                if let layer = shot.layers.first(where: { $0.id == selectedLayerID }) {
+                    let imageRect = selectedImageRect(in: size) ?? CGRect(origin: .zero, size: size)
+                    ForEach(layer.maskPoints) { point in
+                        Circle().fill(point.label == .foreground ? .green : .red)
+                            .frame(width: 12, height: 12)
+                            .position(x: imageRect.minX + point.x * imageRect.width, y: imageRect.minY + point.y * imageRect.height)
+                    }
+                }
+                if !shot.layers.contains(where: { $0.source != nil }) {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.on.rectangle.angled").font(.system(size: 44))
                         Text("Import an image to begin")
@@ -348,6 +412,17 @@ private struct CanvasPreview: View {
             .frame(width: size.width, height: size.height)
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             .shadow(radius: 12)
+            .contentShape(Rectangle())
+            .onTapGesture { location in
+                guard let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) else { return }
+                let originX = (geometry.size.width - size.width) / 2
+                let originY = (geometry.size.height - size.height) / 2
+                let imageRect = selectedImageRect(in: size) ?? CGRect(origin: .zero, size: size)
+                let localX = location.x - originX
+                let localY = location.y - originY
+                guard imageRect.contains(CGPoint(x: localX, y: localY)) else { return }
+                shot.layers[index].maskPoints.append(MaskPoint(x: (localX - imageRect.minX) / imageRect.width, y: (localY - imageRect.minY) / imageRect.height, label: pointLabel))
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -358,10 +433,20 @@ private struct CanvasPreview: View {
     }
 
     private func trackValues(for layerID: UUID) -> [String: Double] {
-        shot?.tracks.first {
+        shot.tracks.first {
             if case .layer(let id) = $0.target { return id == layerID }
             return false
         }?.values(at: frame) ?? [:]
+    }
+
+    private func selectedImageRect(in size: CGSize) -> CGRect? {
+        guard let layer = shot.layers.first(where: { $0.id == selectedLayerID }),
+              let source = layer.source,
+              let data = assets[URL(filePath: source.relativePath).lastPathComponent],
+              let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+        let scale = min(size.width / image.size.width, size.height / image.size.height)
+        let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
     }
 }
 

@@ -59,10 +59,14 @@ import Testing
     var project = RSSProject.starter
     let reference = AssetReference(name: "Reference", relativePath: "Assets/reference.png")
     project.shots[0].layers[0].source = reference
-    let archive = ProjectArchive(project: project, assets: ["reference.png": Data([1, 2, 3])])
+    let mask = AssetReference(name: "Mask", relativePath: "Assets/mask.png")
+    project.shots[0].layers[0].mask = mask
+    project.shots[0].layers[0].maskPoints = [MaskPoint(x: 0.5, y: 0.5, label: .foreground)]
+    let archive = ProjectArchive(project: project, assets: ["reference.png": Data([1, 2, 3]), "mask.png": Data([4, 5, 6])])
     let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
     #expect(decoded.project == project)
     #expect(decoded.assets["reference.png"] == Data([1, 2, 3]))
+    #expect(decoded.project.shots[0].layers[0].maskPoints.count == 1)
 
     let legacyProject = RSSProject.starter
     let legacy = FileWrapper(regularFileWithContents: try ProjectStore().encode(legacyProject))
@@ -154,4 +158,13 @@ import Testing
         Keyframe(frame: 10, values: ["x": 100])
     ])
     #expect(hold.values(at: 5)["x"] == 0)
+}
+
+@Test func maskPointsAreNormalizedAndProcessorRequiresAPrompt() async {
+    let point = MaskPoint(x: 2, y: -1, label: .foreground)
+    #expect(point.x == 1)
+    #expect(point.y == 0)
+    let processor = SAM21MLXProcessor(pythonURL: URL(filePath: "/missing"), workerURL: URL(filePath: "/missing"), sourceRoot: URL(filePath: "/missing"), weightsURL: URL(filePath: "/missing"))
+    let request = AssetProcessRequest(source: AssetReference(name: "A", relativePath: "Assets/a.png"), sourceData: Data(), points: [], outputDirectory: FileManager.default.temporaryDirectory)
+    await #expect(throws: AssetProcessingError.self) { try await processor.process(request) }
 }

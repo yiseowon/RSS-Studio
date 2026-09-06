@@ -200,8 +200,10 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
     public var lockPolicy: LockPolicy
     public var isVisible: Bool
     public var opacity: Double
+    public var mask: AssetReference?
+    public var maskPoints: [MaskPoint]
 
-    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1) {
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, maskPoints: [MaskPoint] = []) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -209,6 +211,8 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         self.lockPolicy = lockPolicy
         self.isVisible = isVisible
         self.opacity = min(max(opacity, 0), 1)
+        self.mask = mask
+        self.maskPoints = maskPoints
     }
 }
 
