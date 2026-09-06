@@ -17,8 +17,42 @@ struct RSSStudioApp: App {
         DocumentGroup(newDocument: RSSProjectDocument()) { file in
             EditorView(project: file.$document.project, assets: file.$document.assets)
         }
+        Settings { BackendSettingsView() }
     }
 }
+
+private struct BackendSettingsView: View {
+    private let runtime = SAM21Runtime.resolve(developmentRoot: developmentRoot)
+    private let depthRuntime = DepthAnythingRuntime.resolve(developmentRoot: developmentRoot)
+
+    var body: some View {
+        Form {
+            LabeledContent("SAM 2.1 MLX") {
+                Label(runtime.isReady ? "Ready" : "Setup required", systemImage: runtime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(runtime.isReady ? .green : .orange)
+            }
+            if !runtime.isReady {
+                Text("Missing: \(runtime.missingComponents.joined(separator: ", "))")
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Weights", value: runtime.weightsURL.path)
+                .textSelection(.enabled)
+            Divider()
+            LabeledContent("Depth Anything V2 Core ML") {
+                Label(depthRuntime.isReady ? "Model ready" : "Model required", systemImage: depthRuntime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(depthRuntime.isReady ? .green : .orange)
+            }
+            LabeledContent("Model", value: depthRuntime.modelURL.path)
+                .textSelection(.enabled)
+        }
+        .formStyle(.grouped)
+        .frame(width: 620, height: 300)
+        .padding()
+    }
+}
+
+private let developmentRoot = URL(filePath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 private struct EditorView: View {
     @Binding var project: RSSProject
@@ -183,6 +217,7 @@ private struct LayerInspector: View {
     @State private var isImporting = false
     @State private var importError: String?
     @State private var isSegmenting = false
+    @State private var isProcessingDepth = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -233,9 +268,16 @@ private struct LayerInspector: View {
                     Button("Clear Points") {
                         if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) { shot.layers[index].maskPoints = [] }
                     }
+                    Button("Generate Depth", systemImage: "square.3.layers.3d.down.right") { generateDepth(layerID: selectedLayerID) }
+                        .disabled(isProcessingDepth || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
                     if isSegmenting { ProgressView().controlSize(.small) }
+                    if isProcessingDepth { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 8)
+                if shot.layers.first(where: { $0.id == selectedLayerID })?.depth != nil {
+                    Label("Depth map ready", systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.green).padding(.horizontal, 8)
+                }
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.approval == .generated {
                     HStack {
                         Button("Approve", systemImage: "checkmark.circle.fill") { approve(layerID: selectedLayerID) }
@@ -293,18 +335,12 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }),
               let source = shot.layers[index].source,
               let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
-        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let processor = SAM21MLXProcessor(
-            pythonURL: root.appending(path: ".venv/bin/python"),
-            workerURL: root.appending(path: "Backends/SAM21MLX/worker.py"),
-            sourceRoot: root.appending(path: "work/vendor/sam2.1_mlx/src"),
-            weightsURL: root.appending(path: "work/vendor/sam2.1_mlx/weights/sam2.1_hiera_small.safetensors")
-        )
         let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let request = AssetProcessRequest(source: source, sourceData: sourceData, points: shot.layers[index].maskPoints, outputDirectory: output)
         isSegmenting = true
         Task {
             do {
+                let processor = try SAM21Runtime.resolve(developmentRoot: developmentRoot).processor()
                 let result = try await processor.process(request)
                 let token = UUID().uuidString
                 let maskName = "\(token)-mask.png"
@@ -324,6 +360,26 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers[index].approval = .approved
         shot.layers[index].lockPolicy = .layer
+    }
+
+    private func generateDepth(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }),
+              let source = shot.layers[index].source,
+              let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
+        let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let request = DepthProcessRequest(source: source, sourceData: sourceData, outputDirectory: output)
+        isProcessingDepth = true
+        Task {
+            do {
+                let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
+                let name = "\(UUID().uuidString)-depth.png"
+                assets[name] = result.depthMapData
+                shot.layers[index].depth = AssetReference(name: "\(source.name) Depth", relativePath: "Assets/\(name)")
+            } catch {
+                importError = error.localizedDescription
+            }
+            isProcessingDepth = false
+        }
     }
 
     private func reject(layerID: UUID) {

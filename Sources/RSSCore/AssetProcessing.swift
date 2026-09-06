@@ -42,6 +42,34 @@ public protocol AssetProcessor: Sendable {
     func process(_ request: AssetProcessRequest) async throws -> AssetProcessResult
 }
 
+public struct DepthProcessRequest: Sendable {
+    public var source: AssetReference
+    public var sourceData: Data
+    public var outputDirectory: URL
+
+    public init(source: AssetReference, sourceData: Data, outputDirectory: URL) {
+        self.source = source
+        self.sourceData = sourceData
+        self.outputDirectory = outputDirectory
+    }
+}
+
+public struct DepthProcessResult: Sendable {
+    public var processorID: String
+    public var depthMapData: Data
+
+    public init(processorID: String, depthMapData: Data) {
+        self.processorID = processorID
+        self.depthMapData = depthMapData
+    }
+}
+
+public protocol DepthProcessor: Sendable {
+    var id: String { get }
+    var displayName: String { get }
+    func processDepth(_ request: DepthProcessRequest) async throws -> DepthProcessResult
+}
+
 public enum AssetProcessingError: LocalizedError {
     case noPromptPoints
     case executableNotFound(String)

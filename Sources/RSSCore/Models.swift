@@ -201,10 +201,11 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
     public var isVisible: Bool
     public var opacity: Double
     public var mask: AssetReference?
+    public var depth: AssetReference?
     public var maskPoints: [MaskPoint]
     public var approval: ReferenceApproval?
 
-    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil) {
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -213,8 +214,26 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         self.isVisible = isVisible
         self.opacity = min(max(opacity, 0), 1)
         self.mask = mask
+        self.depth = depth
         self.maskPoints = maskPoints
         self.approval = approval
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        kind = try values.decode(LayerKind.self, forKey: .kind)
+        source = try values.decodeIfPresent(AssetReference.self, forKey: .source)
+        lockPolicy = try values.decode(LockPolicy.self, forKey: .lockPolicy)
+        isVisible = try values.decode(Bool.self, forKey: .isVisible)
+        opacity = try values.decode(Double.self, forKey: .opacity)
+        mask = try values.decodeIfPresent(AssetReference.self, forKey: .mask)
+        depth = try values.decodeIfPresent(AssetReference.self, forKey: .depth)
+        maskPoints = try values.decodeIfPresent([MaskPoint].self, forKey: .maskPoints) ?? []
+        approval = try values.decodeIfPresent(ReferenceApproval.self, forKey: .approval)
     }
 }
 

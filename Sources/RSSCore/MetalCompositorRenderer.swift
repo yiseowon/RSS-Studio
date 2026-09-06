@@ -38,6 +38,16 @@ public struct MetalCompositorRenderer: ShotRenderer {
         }.value
     }
 
+    static func compositeFrame(_ request: RenderRequest, frameNumber: Int) throws -> CIImage {
+        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
+            throw RenderError.shotNotFound(request.shotID)
+        }
+        let canvas = request.project.canvas
+        let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
+        var imageCache: [String: CIImage] = [:]
+        return try composite(shot: shot, frameNumber: frameNumber, request: request, bounds: bounds, imageCache: &imageCache)
+    }
+
     private static func renderSynchronously(_ request: RenderRequest) throws -> RenderResult {
         let clock = ContinuousClock()
         let started = clock.now

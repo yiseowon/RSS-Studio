@@ -17,6 +17,8 @@ public struct LayerRenderInstruction: Codable, Hashable, Sendable, Identifiable 
     public var layerName: String
     public var mode: LayerRenderMode
     public var source: AssetReference?
+    public var mask: AssetReference?
+    public var depth: AssetReference?
 }
 
 public struct RenderPlan: Codable, Hashable, Sendable {
@@ -50,7 +52,7 @@ public struct RenderPlanCompiler: Sendable {
             frameRate: request.project.frameRate,
             frameCount: shot.frameCount,
             layers: shot.layers.filter(\.isVisible).map {
-                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, mode: mode(for: $0.lockPolicy), source: $0.source)
+                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, mode: mode(for: $0.lockPolicy), source: $0.source, mask: $0.mask, depth: $0.depth)
             },
             tracks: shot.tracks,
             xSheet: shot.xSheet,

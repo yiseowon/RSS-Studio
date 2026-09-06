@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AppKit
 import CoreImage
 import Testing
 @testable import RSSCore
@@ -55,17 +56,30 @@ import Testing
     #expect(modes == [.restoreOriginalPixels, .reuseApprovedLayer, .regenerateWithStructure, .regenerateWithIdentity, .regenerateWithStyle, .regenerateFreely])
 }
 
+@Test func renderPlanCarriesMaskAndDepthControls() throws {
+    let mask = AssetReference(name: "Mask", relativePath: "Assets/mask.png")
+    let depth = AssetReference(name: "Depth", relativePath: "Assets/depth.png")
+    let layer = Layer(name: "Actor", kind: .character, mask: mask, depth: depth)
+    let project = RSSProject(name: "Controls", shots: [Shot(name: "SH010", layers: [layer])])
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .final, outputDirectory: FileManager.default.temporaryDirectory)
+    let instruction = try RenderPlanCompiler().compile(request).layers[0]
+    #expect(instruction.mask == mask)
+    #expect(instruction.depth == depth)
+}
+
 @Test func projectPackageCarriesAssetsAndReadsLegacyJSON() throws {
     var project = RSSProject.starter
     let reference = AssetReference(name: "Reference", relativePath: "Assets/reference.png")
     project.shots[0].layers[0].source = reference
     let mask = AssetReference(name: "Mask", relativePath: "Assets/mask.png")
     project.shots[0].layers[0].mask = mask
+    project.shots[0].layers[0].depth = AssetReference(name: "Depth", relativePath: "Assets/depth.png")
     project.shots[0].layers[0].maskPoints = [MaskPoint(x: 0.5, y: 0.5, label: .foreground)]
-    let archive = ProjectArchive(project: project, assets: ["reference.png": Data([1, 2, 3]), "mask.png": Data([4, 5, 6])])
+    let archive = ProjectArchive(project: project, assets: ["reference.png": Data([1, 2, 3]), "mask.png": Data([4, 5, 6]), "depth.png": Data([7, 8, 9])])
     let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
     #expect(decoded.project == project)
     #expect(decoded.assets["reference.png"] == Data([1, 2, 3]))
+    #expect(decoded.project.shots[0].layers[0].depth?.name == "Depth")
     #expect(decoded.project.shots[0].layers[0].maskPoints.count == 1)
 
     let legacyProject = RSSProject.starter
@@ -95,6 +109,28 @@ import Testing
     #expect((attributes[.size] as? Int ?? 0) > 0)
     let duration = try await AVURLAsset(url: result.outputURL).load(.duration)
     #expect(abs(duration.seconds - 2) < 0.01)
+}
+
+@Test func metalCompositorAppliesLayerMaskWithoutChangingSource() throws {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let sourceImage = CIImage(color: .red).cropped(to: bounds)
+    let sourceData = CIContext().pngRepresentation(of: sourceImage, format: .RGBA8, colorSpace: colorSpace)!
+    let left = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+    let maskImage = left.composited(over: CIImage(color: .black).cropped(to: bounds))
+    let maskData = CIContext().pngRepresentation(of: maskImage, format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())!
+    let source = AssetReference(name: "Red", relativePath: "Assets/red.png")
+    let mask = AssetReference(name: "Half", relativePath: "Assets/mask.png")
+    let layer = Layer(name: "Masked", kind: .character, source: source, lockPolicy: .layer, mask: mask)
+    let project = RSSProject(name: "Mask", canvas: Canvas(width: 64, height: 64), shots: [Shot(name: "SH010", layers: [layer])])
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory, assets: ["red.png": sourceData, "mask.png": maskData])
+
+    let frame = try MetalCompositorRenderer.compositeFrame(request, frameNumber: 0)
+    let bitmap = CIContext().createCGImage(frame, from: bounds)!
+    let pixels = NSBitmapImageRep(cgImage: bitmap)
+    #expect((pixels.colorAt(x: 16, y: 32)?.redComponent ?? 0) > 0.8)
+    #expect((pixels.colorAt(x: 48, y: 32)?.redComponent ?? 1) < 0.2)
+    #expect(sourceData == CIContext().pngRepresentation(of: sourceImage, format: .RGBA8, colorSpace: colorSpace))
 }
 
 @Test func cameraTracksAndInteractionConstraintsValidate() throws {
@@ -167,6 +203,52 @@ import Testing
     let processor = SAM21MLXProcessor(pythonURL: URL(filePath: "/missing"), workerURL: URL(filePath: "/missing"), sourceRoot: URL(filePath: "/missing"), weightsURL: URL(filePath: "/missing"))
     let request = AssetProcessRequest(source: AssetReference(name: "A", relativePath: "Assets/a.png"), sourceData: Data(), points: [], outputDirectory: FileManager.default.temporaryDirectory)
     await #expect(throws: AssetProcessingError.self) { try await processor.process(request) }
+}
+
+@Test func samRuntimeUsesInstalledBackendAndEnvironmentOverrides() throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = support.appending(path: "RSS Studio/Backends/SAM21MLX")
+    let python = root.appending(path: ".venv/bin/python")
+    let paths = [python, root.appending(path: "worker.py"), root.appending(path: "sam2.1_mlx/src/placeholder"), root.appending(path: "weights/sam2.1_hiera_small.safetensors")]
+    for path in paths {
+        try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: path)
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+
+    let installed = SAM21Runtime.resolve(environment: [:], applicationSupport: support)
+    #expect(installed.isReady)
+
+    let override = support.appending(path: "custom.weights")
+    let overridden = SAM21Runtime.resolve(environment: ["RSS_SAM21_WEIGHTS": override.path], applicationSupport: support)
+    #expect(overridden.weightsURL == override)
+    #expect(overridden.missingComponents == ["SAM 2.1 Small weights"])
+}
+
+@Test func depthRuntimeFindsDevelopmentModelAndHonorsOverride() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let model = root.appending(path: "work/models/depth-anything-v2-small/DepthAnythingV2SmallF16.mlpackage")
+    try FileManager.default.createDirectory(at: model, withIntermediateDirectories: true)
+    let runtime = DepthAnythingRuntime.resolve(environment: [:], applicationSupport: root.appending(path: "empty"), developmentRoot: root)
+    #expect(runtime.isReady)
+    #expect(runtime.modelURL == model)
+
+    let override = root.appending(path: "override.mlpackage")
+    #expect(DepthAnythingRuntime.resolve(environment: ["RSS_DEPTH_ANYTHING_MODEL": override.path], applicationSupport: root).modelURL == override)
+}
+
+@Test func downloadedDepthAnythingModelProducesDepthPNG() async throws {
+    let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let runtime = DepthAnythingRuntime.resolve(applicationSupport: root.appending(path: "work/empty-support"), developmentRoot: root)
+    guard runtime.isReady else { return }
+    let bounds = CGRect(x: 0, y: 0, width: 128, height: 96)
+    let source = CIImage(color: .cyan).cropped(to: bounds)
+    let sourceData = CIContext().pngRepresentation(of: source, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
+    let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let request = DepthProcessRequest(source: AssetReference(name: "Input", relativePath: "Assets/input.png"), sourceData: sourceData, outputDirectory: output)
+    let result = try await runtime.processor().processDepth(request)
+    #expect(CIImage(data: result.depthMapData) != nil)
+    #expect(result.depthMapData.count > 1_000)
 }
 
 @Test func maskBrushAddsAndErasesPixels() throws {
