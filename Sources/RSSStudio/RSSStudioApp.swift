@@ -76,6 +76,11 @@ private struct EditorView: View {
                 Section("Shots") {
                     ForEach(project.shots) { shot in
                         Label(shot.name, systemImage: "film.stack").tag(SidebarSelection.shot(shot.id))
+                            .contextMenu {
+                                Button("Duplicate Shot", systemImage: "plus.square.on.square") { duplicateShot(shot.id) }
+                                Button("Delete Shot", systemImage: "trash", role: .destructive) { deleteShot(shot.id) }
+                                    .disabled(project.shots.count == 1)
+                            }
                     }
                 }
                 Section("Bibles") {
@@ -174,11 +179,28 @@ private struct EditorView: View {
         return project.shots[index].layers.first { $0.id == selectedLayerID }?.depth
     }
 
+    private func duplicateShot(_ id: UUID) {
+        guard let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        let copy = project.shots[index].duplicated()
+        project.shots.insert(copy, at: index + 1)
+        selection = .shot(copy.id)
+        selectedLayerID = nil
+        playhead = 0
+    }
+
+    private func deleteShot(_ id: UUID) {
+        guard project.shots.count > 1, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        project.shots.remove(at: index)
+        selection = .shot(project.shots[min(index, project.shots.count - 1)].id)
+        selectedLayerID = nil
+        playhead = 0
+    }
+
     private func render(_ quality: RenderQuality) {
         guard let shotIndex = selectedShotIndex else { return }
-        let takeIndex = project.shots[shotIndex].takes.count
         let takeNumber = (project.shots[shotIndex].takes.map(\.number).max() ?? 0) + 1
-        project.shots[shotIndex].takes.append(Take(number: takeNumber, rendererID: "pending", status: .rendering))
+        let take = Take(number: takeNumber, rendererID: "pending", status: .rendering)
+        project.shots[shotIndex].takes.append(take)
         let requestProject = project
         let shotID = project.shots[shotIndex].id
         isRendering = true
@@ -198,13 +220,19 @@ private struct EditorView: View {
                 let output = try renderDirectory(projectID: requestProject.id, shotID: shotID)
                 let request = RenderRequest(project: requestProject, shotID: shotID, quality: quality, outputDirectory: output, assets: assets)
                 let result = try await ShotEngine(router: router).render(request)
-                project.shots[shotIndex].takes[takeIndex].rendererID = result.rendererID
-                project.shots[shotIndex].takes[takeIndex].status = .completed
-                project.shots[shotIndex].takes[takeIndex].outputRelativePath = result.outputURL.path
-                renderStatus = "Take \(takeNumber) complete"
+                if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
+                   let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
+                    project.shots[currentShot].takes[takeIndex].rendererID = result.rendererID
+                    project.shots[currentShot].takes[takeIndex].status = .completed
+                    project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
+                    renderStatus = "Take \(takeNumber) complete"
+                }
             } catch {
-                project.shots[shotIndex].takes[takeIndex].status = .failed
-                project.shots[shotIndex].takes[takeIndex].notes = error.localizedDescription
+                if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
+                   let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
+                    project.shots[currentShot].takes[takeIndex].status = .failed
+                    project.shots[currentShot].takes[takeIndex].notes = error.localizedDescription
+                }
                 renderStatus = error.localizedDescription
             }
             isRendering = false
@@ -308,14 +336,10 @@ private struct LayerInspector: View {
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
                 Divider()
-                List(shot.takes.reversed()) { take in
-                    HStack {
-                        Text("Take \(take.number)")
-                        Spacer()
-                        Text(take.status.rawValue.capitalized).foregroundStyle(.secondary)
-                    }
+                List(Array(shot.takes.indices.reversed()), id: \.self) { index in
+                    TakeRow(take: $shot.takes[index], promote: { shot.promoteTake(shot.takes[index].id) }, delete: { deleteTake(at: index) })
                 }
-                .frame(minHeight: 100)
+                .frame(minHeight: 150)
             }
         }
         .navigationTitle("Shot")
@@ -393,9 +417,6 @@ private struct LayerInspector: View {
                 let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
                 let name = "\(UUID().uuidString)-depth.png"
                 assets[name] = result.depthMapData
-                if let previous = shot.layers[index].depth {
-                    assets.removeValue(forKey: URL(filePath: previous.relativePath).lastPathComponent)
-                }
                 shot.layers[index].depth = AssetReference(name: "\(source.name) Depth", relativePath: "Assets/\(name)")
             } catch {
                 importError = error.localizedDescription
@@ -405,16 +426,55 @@ private struct LayerInspector: View {
     }
 
     private func deleteDepth(layerID: UUID) {
-        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }), let depth = shot.layers[index].depth else { return }
-        assets.removeValue(forKey: URL(filePath: depth.relativePath).lastPathComponent)
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }), shot.layers[index].depth != nil else { return }
         shot.layers[index].depth = nil
+    }
+
+    private func deleteTake(at index: Int) {
+        guard shot.takes.indices.contains(index), shot.takes[index].status != .rendering else { return }
+        if let path = shot.takes[index].outputRelativePath { try? FileManager.default.removeItem(at: URL(filePath: path)) }
+        shot.takes.remove(at: index)
     }
 
     private func reject(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
-        if let mask = shot.layers[index].mask { assets.removeValue(forKey: URL(filePath: mask.relativePath).lastPathComponent) }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct TakeRow: View {
+    @Binding var take: Take
+    let promote: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Take \(take.number)", systemImage: take.isPromoted ? "star.fill" : statusIcon)
+                    .foregroundStyle(take.isPromoted ? .yellow : .primary)
+                Text(take.rendererID).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if take.status == .completed, let path = take.outputRelativePath {
+                    Button("Open", systemImage: "play.rectangle") { NSWorkspace.shared.open(URL(filePath: path)) }
+                    Button("Promote", systemImage: "star") { promote() }.disabled(take.isPromoted)
+                }
+                Button("Delete", systemImage: "trash", role: .destructive) { delete() }
+                    .disabled(take.status == .rendering)
+            }
+            TextField("Take notes", text: $take.notes)
+                .textFieldStyle(.roundedBorder)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var statusIcon: String {
+        switch take.status {
+        case .queued: "clock"
+        case .rendering: "hourglass"
+        case .completed: "checkmark.circle"
+        case .failed: "exclamationmark.triangle"
+        }
     }
 }
 

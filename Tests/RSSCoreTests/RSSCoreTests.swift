@@ -105,6 +105,16 @@ import Testing
     }
 }
 
+@Test func projectPackageOmitsUnreferencedAssetsButKeepsSharedOnes() throws {
+    let shared = AssetReference(name: "Shared", relativePath: "Assets/shared.png")
+    let first = Shot(name: "SH010", layers: [Layer(name: "A", kind: .character, source: shared)])
+    let second = Shot(name: "SH020", layers: [Layer(name: "B", kind: .character, source: shared)])
+    let archive = ProjectArchive(project: RSSProject(name: "Assets", shots: [first, second]), assets: ["shared.png": Data([1]), "orphan.png": Data([2])])
+    let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
+    #expect(decoded.assets["shared.png"] == Data([1]))
+    #expect(decoded.assets["orphan.png"] == nil)
+}
+
 @Test func metalCompositorProducesPlayableMovie() async throws {
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
@@ -167,6 +177,30 @@ import Testing
     try project.validate()
 }
 
+@Test func promotingTakeKeepsExactlyOneCompletedSelection() {
+    let first = Take(number: 1, rendererID: "a", status: .completed, isPromoted: true)
+    let second = Take(number: 2, rendererID: "b", status: .completed)
+    let failed = Take(number: 3, rendererID: "c", status: .failed)
+    var shot = Shot(name: "SH010", takes: [first, second, failed])
+    shot.promoteTake(second.id)
+    #expect(shot.takes.map(\.isPromoted) == [false, true, false])
+    shot.promoteTake(failed.id)
+    #expect(shot.takes.map(\.isPromoted) == [false, true, false])
+}
+
+@Test func takeMigrationDefaultsPromotionAndProjectRejectsTwoPromotedTakes() throws {
+    let take = Take(number: 1, rendererID: "legacy", status: .completed)
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(take)) as? [String: Any])
+    object.removeValue(forKey: "isPromoted")
+    let migrated = try JSONDecoder.rss.decode(Take.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(!migrated.isPromoted)
+
+    let first = Take(number: 1, rendererID: "a", status: .completed, isPromoted: true)
+    let second = Take(number: 2, rendererID: "b", status: .completed, isPromoted: true)
+    let project = RSSProject(name: "Invalid", shots: [Shot(name: "SH010", takes: [first, second])])
+    #expect(throws: ProjectValidationError.self) { try project.validate() }
+}
+
 @Test func xSheetHoldsDrawingAndRejectsOverlap() throws {
     let layer = Layer(name: "Face", kind: .character)
     let first = AssetReference(name: "A", relativePath: "Assets/a.png")
@@ -180,6 +214,25 @@ import Testing
     shot.xSheet.exposures[1].startFrame = 1
     let project = RSSProject(name: "Overlap", shots: [shot])
     #expect(throws: ProjectValidationError.self) { try project.validate() }
+}
+
+@Test func duplicatingShotRemapsProductionRelationshipsAndDropsTakes() throws {
+    let actor = Layer(name: "Actor", kind: .character)
+    let prop = Layer(name: "Prop", kind: .prop)
+    let track = Track(name: "Actor Move", layerID: actor.id, keyframes: [Keyframe(frame: 0, values: ["x": 1])])
+    let exposure = Exposure(layerID: actor.id, startFrame: 0, drawing: AssetReference(name: "A", relativePath: "Assets/a.png"))
+    let constraint = InteractionConstraint(subjectLayerID: actor.id, subjectAnchor: "hand", objectLayerID: prop.id, objectAnchor: "handle", startFrame: 0, endFrame: 10)
+    let shot = Shot(name: "SH010", layers: [actor, prop], tracks: [track], xSheet: XSheet(exposures: [exposure]), constraints: [constraint], takes: [Take(number: 1, rendererID: "test", status: .completed)])
+    let copy = shot.duplicated(name: "SH020")
+    #expect(copy.id != shot.id)
+    #expect(Set(copy.layers.map(\.id)).isDisjoint(with: shot.layers.map(\.id)))
+    #expect(copy.takes.isEmpty)
+    guard case .layer(let trackedID) = copy.tracks[0].target else { Issue.record("Expected layer track"); return }
+    #expect(trackedID == copy.layers[0].id)
+    #expect(copy.xSheet.exposures[0].layerID == copy.layers[0].id)
+    #expect(copy.constraints[0].subjectLayerID == copy.layers[0].id)
+    #expect(copy.constraints[0].objectLayerID == copy.layers[1].id)
+    try RSSProject(name: "Copy", shots: [copy]).validate()
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {

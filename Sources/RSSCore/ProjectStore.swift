@@ -43,7 +43,8 @@ public struct ProjectArchive: Sendable {
 
     public func fileWrapper() throws -> FileWrapper {
         try validateAssets()
-        let assetFiles = assets.mapValues { FileWrapper(regularFileWithContents: $0) }
+        let usedNames = Set(assetReferences.map { URL(filePath: $0.relativePath).lastPathComponent })
+        let assetFiles = assets.filter { usedNames.contains($0.key) }.mapValues { FileWrapper(regularFileWithContents: $0) }
         return FileWrapper(directoryWithFileWrappers: [
             "project.json": FileWrapper(regularFileWithContents: try ProjectStore().encode(project)),
             "Assets": FileWrapper(directoryWithFileWrappers: assetFiles)
@@ -51,6 +52,15 @@ public struct ProjectArchive: Sendable {
     }
 
     private func validateAssets() throws {
+        for reference in assetReferences {
+            let name = URL(filePath: reference.relativePath).lastPathComponent
+            guard reference.relativePath.hasPrefix("Assets/"), assets[name] != nil else {
+                throw ProjectStoreError.missingAsset(reference.relativePath)
+            }
+        }
+    }
+
+    private var assetReferences: [AssetReference] {
         var references: [AssetReference] = []
         for character in project.characters {
             references += character.references.map(\.asset)
@@ -68,12 +78,7 @@ public struct ProjectArchive: Sendable {
             references += shot.layers.compactMap(\.depth)
             references += shot.xSheet.exposures.compactMap(\.drawing)
         }
-        for reference in references {
-            let name = URL(filePath: reference.relativePath).lastPathComponent
-            guard reference.relativePath.hasPrefix("Assets/"), assets[name] != nil else {
-                throw ProjectStoreError.missingAsset(reference.relativePath)
-            }
-        }
+        return references
     }
 }
 

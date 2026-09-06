@@ -358,8 +358,9 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     public var status: Status
     public var outputRelativePath: String?
     public var notes: String
+    public var isPromoted: Bool
 
-    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "") {
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false) {
         self.id = id
         self.number = number
         self.rendererID = rendererID
@@ -367,6 +368,21 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         self.status = status
         self.outputRelativePath = outputRelativePath
         self.notes = notes
+        self.isPromoted = isPromoted
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        number = try values.decode(Int.self, forKey: .number)
+        rendererID = try values.decode(String.self, forKey: .rendererID)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        status = try values.decode(Status.self, forKey: .status)
+        outputRelativePath = try values.decodeIfPresent(String.self, forKey: .outputRelativePath)
+        notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        isPromoted = try values.decodeIfPresent(Bool.self, forKey: .isPromoted) ?? false
     }
 }
 
@@ -392,6 +408,46 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.constraints = constraints
         self.takes = takes
         self.preferredRendererID = preferredRendererID
+    }
+
+    public mutating func promoteTake(_ id: UUID) {
+        guard takes.contains(where: { $0.id == id && $0.status == .completed }) else { return }
+        for index in takes.indices { takes[index].isPromoted = takes[index].id == id }
+    }
+
+    public func duplicated(name: String? = nil) -> Shot {
+        let layerIDs = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, UUID()) })
+        var copiedLayers = layers
+        for index in copiedLayers.indices { copiedLayers[index].id = layerIDs[copiedLayers[index].id]! }
+
+        let copiedTracks = tracks.map { track in
+            var copy = track
+            copy.id = UUID()
+            copy.keyframes = copy.keyframes.map { keyframe in
+                var keyframe = keyframe
+                keyframe.id = UUID()
+                return keyframe
+            }
+            if case .layer(let oldID) = copy.target, let newID = layerIDs[oldID] { copy.target = .layer(newID) }
+            return copy
+        }
+        let copiedXSheet = XSheet(exposures: xSheet.exposures.compactMap { exposure in
+            guard let layerID = layerIDs[exposure.layerID] else { return nil }
+            return Exposure(layerID: layerID, startFrame: exposure.startFrame, frameCount: exposure.frameCount, drawing: exposure.drawing)
+        })
+        let copiedConstraints = constraints.compactMap { constraint -> InteractionConstraint? in
+            guard let subject = layerIDs[constraint.subjectLayerID], let object = layerIDs[constraint.objectLayerID] else { return nil }
+            return InteractionConstraint(subjectLayerID: subject, subjectAnchor: constraint.subjectAnchor, objectLayerID: object, objectAnchor: constraint.objectAnchor, startFrame: constraint.startFrame, endFrame: constraint.endFrame, maintainsContact: constraint.maintainsContact)
+        }
+        return Shot(
+            name: name ?? "\(self.name) Copy",
+            frameCount: frameCount,
+            layers: copiedLayers,
+            tracks: copiedTracks,
+            xSheet: copiedXSheet,
+            constraints: copiedConstraints,
+            preferredRendererID: preferredRendererID
+        )
     }
 }
 
@@ -427,6 +483,7 @@ public enum ProjectValidationError: LocalizedError, Equatable {
     case exposureOutsideShot(shot: String)
     case overlappingExposures(shot: String)
     case invalidConstraint(shot: String)
+    case multiplePromotedTakes(shot: String)
 
     public var errorDescription: String? {
         switch self {
@@ -440,6 +497,8 @@ public enum ProjectValidationError: LocalizedError, Equatable {
             "Two exposures overlap on the same layer in \(shot)."
         case .invalidConstraint(let shot):
             "An interaction constraint in \(shot) has invalid layers or timing."
+        case .multiplePromotedTakes(let shot):
+            "\(shot) has more than one promoted take."
         }
     }
 }
@@ -452,6 +511,9 @@ public extension RSSProject {
                 throw ProjectValidationError.invalidShotDuration(shot: shot.name, seconds: seconds)
             }
             let layerIDs = Set(shot.layers.map(\.id))
+            guard shot.takes.filter(\.isPromoted).count <= 1 else {
+                throw ProjectValidationError.multiplePromotedTakes(shot: shot.name)
+            }
             guard shot.tracks.allSatisfy({ track in
                 if case .layer(let id) = track.target { return layerIDs.contains(id) }
                 return true
