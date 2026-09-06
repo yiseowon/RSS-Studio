@@ -1,0 +1,7 @@
+.build/
+.venv/
+work/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+.DS_Store

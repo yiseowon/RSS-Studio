@@ -1,0 +1,408 @@
+import RSSCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+private enum SidebarSelection: Hashable {
+    case shot(UUID)
+    case character(UUID)
+    case location(UUID)
+    case style
+}
+
+@main
+struct RSSStudioApp: App {
+    var body: some Scene {
+        DocumentGroup(newDocument: RSSProjectDocument()) { file in
+            EditorView(project: file.$document.project, assets: file.$document.assets)
+        }
+    }
+}
+
+private struct EditorView: View {
+    @Binding var project: RSSProject
+    @Binding var assets: [String: Data]
+    @State private var selection: SidebarSelection?
+    @State private var selectedLayerID: UUID?
+    @State private var playhead = 0
+    @State private var renderStatus = "Ready"
+    @State private var isRendering = false
+
+    private var selectedShotIndex: Int? {
+        guard case .shot(let id) = selection else { return nil }
+        return project.shots.firstIndex { $0.id == id }
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $selection) {
+                Section("Shots") {
+                    ForEach(project.shots) { shot in
+                        Label(shot.name, systemImage: "film.stack").tag(SidebarSelection.shot(shot.id))
+                    }
+                }
+                Section("Bibles") {
+                    ForEach(project.characters) { character in
+                        Label(character.name, systemImage: "person.crop.rectangle.stack").tag(SidebarSelection.character(character.id))
+                    }
+                    ForEach(project.locations) { location in
+                        Label(location.name, systemImage: "building.2.crop.circle").tag(SidebarSelection.location(location.id))
+                    }
+                    Label("Style Bible", systemImage: "paintpalette").tag(SidebarSelection.style)
+                }
+            }
+            .navigationTitle(project.name)
+            .toolbar {
+                Button("Add Shot", systemImage: "plus") {
+                    let shot = Shot(name: "SH\(String(format: "%03d", (project.shots.count + 1) * 10))")
+                    project.shots.append(shot)
+                    selection = .shot(shot.id)
+                }
+                Menu("Add Bible", systemImage: "plus.rectangle.on.folder") {
+                    Button("Character") {
+                        let character = CharacterBible(name: "New Character")
+                        project.characters.append(character)
+                        selection = .character(character.id)
+                    }
+                    Button("Location") {
+                        let location = LocationBible(name: "New Location")
+                        project.locations.append(location)
+                        selection = .location(location.id)
+                    }
+                }
+            }
+        } content: {
+            content
+            .toolbar {
+                Button("Preview", systemImage: "play.fill") { render(.preview) }
+                    .disabled(selectedShotIndex == nil || isRendering)
+                Button("Final", systemImage: "film") { render(.final) }
+                    .disabled(selectedShotIndex == nil || isRendering)
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    if isRendering { ProgressView().controlSize(.small) }
+                    Text(renderStatus).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(8)
+                .background(.bar)
+            }
+        } detail: {
+            if let index = selectedShotIndex {
+                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead)
+            } else {
+                ContentUnavailableView("Select a shot", systemImage: "film")
+            }
+        }
+        .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
+        .onChange(of: selection) { playhead = 0 }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch selection {
+        case .shot:
+            CanvasPreview(shot: selectedShotIndex.map { project.shots[$0] }, frame: playhead, assets: assets, canvas: project.canvas)
+                .navigationTitle(selectedShotIndex.map { project.shots[$0].name } ?? "Canvas")
+        case .character(let id):
+            if let index = project.characters.firstIndex(where: { $0.id == id }) {
+                CharacterBibleEditor(character: $project.characters[index])
+            }
+        case .location(let id):
+            if let index = project.locations.firstIndex(where: { $0.id == id }) {
+                LocationBibleEditor(location: $project.locations[index])
+            }
+        case .style:
+            StyleBibleEditor(style: $project.style)
+        case nil:
+            ContentUnavailableView("Select a project item", systemImage: "sidebar.left")
+        }
+    }
+
+    private func render(_ quality: RenderQuality) {
+        guard let shotIndex = selectedShotIndex else { return }
+        let takeIndex = project.shots[shotIndex].takes.count
+        let takeNumber = (project.shots[shotIndex].takes.map(\.number).max() ?? 0) + 1
+        project.shots[shotIndex].takes.append(Take(number: takeNumber, rendererID: "pending", status: .rendering))
+        let requestProject = project
+        let shotID = project.shots[shotIndex].id
+        isRendering = true
+        renderStatus = "Rendering \(project.shots[shotIndex].name) take \(takeNumber)…"
+
+        Task {
+            do {
+                let router = RenderRouter()
+                await router.register(MetalCompositorRenderer())
+                await router.register(ManifestRenderer())
+                let pluginRoot = try renderDirectory(projectID: requestProject.id, shotID: shotID)
+                    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    .appending(path: "Renderers", directoryHint: .isDirectory)
+                for plugin in try RendererPluginManifest.load(from: pluginRoot) {
+                    await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
+                }
+                let output = try renderDirectory(projectID: requestProject.id, shotID: shotID)
+                let request = RenderRequest(project: requestProject, shotID: shotID, quality: quality, outputDirectory: output, assets: assets)
+                let result = try await ShotEngine(router: router).render(request)
+                project.shots[shotIndex].takes[takeIndex].rendererID = result.rendererID
+                project.shots[shotIndex].takes[takeIndex].status = .completed
+                project.shots[shotIndex].takes[takeIndex].outputRelativePath = result.outputURL.path
+                renderStatus = "Take \(takeNumber) complete"
+            } catch {
+                project.shots[shotIndex].takes[takeIndex].status = .failed
+                project.shots[shotIndex].takes[takeIndex].notes = error.localizedDescription
+                renderStatus = error.localizedDescription
+            }
+            isRendering = false
+        }
+    }
+
+    private func renderDirectory(projectID: UUID, shotID: UUID) throws -> URL {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return support.appending(path: "RSS Studio/Renders/\(projectID)/\(shotID)", directoryHint: .isDirectory)
+    }
+}
+
+private struct LayerInspector: View {
+    @Binding var shot: Shot
+    @Binding var assets: [String: Data]
+    @Binding var selectedLayerID: UUID?
+    @Binding var playhead: Int
+    @State private var isImporting = false
+    @State private var importError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TextField("Preferred Renderer ID", text: Binding(
+                get: { shot.preferredRendererID ?? "" },
+                set: { shot.preferredRendererID = $0.isEmpty ? nil : $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .padding(8)
+            List(selection: $selectedLayerID) {
+                Section("Layers") {
+                    ForEach($shot.layers) { $layer in
+                        HStack {
+                            Button {
+                                layer.isVisible.toggle()
+                            } label: {
+                                Image(systemName: layer.isVisible ? "eye" : "eye.slash")
+                            }
+                            .buttonStyle(.plain)
+                            Text(layer.name)
+                            Spacer()
+                            Picker("Kind", selection: $layer.kind) {
+                                ForEach(LayerKind.allCases, id: \.self) { kind in
+                                    Text(kind.rawValue.capitalized).tag(kind)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 100)
+                            Picker("Lock", selection: $layer.lockPolicy) {
+                                ForEach(LockPolicy.allCases, id: \.self) { policy in
+                                    Text(policy.rawValue).tag(policy)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 130)
+                        }
+                        .tag(layer.id)
+                    }
+                    .onMove { shot.layers.move(fromOffsets: $0, toOffset: $1) }
+                }
+            }
+            if let selectedLayerID {
+                LayerTransformEditor(shot: $shot, layerID: selectedLayerID, frame: playhead)
+                    .id("\(selectedLayerID)-\(playhead)")
+            }
+            Divider()
+            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
+            if !shot.takes.isEmpty {
+                Divider()
+                List(shot.takes.reversed()) { take in
+                    HStack {
+                        Text("Take \(take.number)")
+                        Spacer()
+                        Text(take.status.rawValue.capitalized).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 100)
+            }
+        }
+        .navigationTitle("Shot")
+        .toolbar {
+            Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
+            Button("Add Layer", systemImage: "square.3.layers.3d") {
+                let layer = Layer(name: "Layer \(shot.layers.count + 1)", kind: .character)
+                shot.layers.insert(layer, at: 0)
+                selectedLayerID = layer.id
+            }
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.image]) { result in
+            do {
+                let url = try result.get()
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+                assets[storedName] = try Data(contentsOf: url)
+                let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
+                let layer = Layer(name: reference.name, kind: .character, source: reference, lockPolicy: .identity)
+                shot.layers.insert(layer, at: 0)
+                selectedLayerID = layer.id
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+        .alert("Couldn’t Import Image", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK") { importError = nil }
+        } message: {
+            Text(importError ?? "Unknown error")
+        }
+    }
+}
+
+private struct LayerTransformEditor: View {
+    @Binding var shot: Shot
+    let layerID: UUID
+    let frame: Int
+    @State private var x = 0.0
+    @State private var y = 0.0
+    @State private var scale = 1.0
+    @State private var rotation = 0.0
+    @State private var opacity = 1.0
+
+    var body: some View {
+        GroupBox("Transform • F\(frame + 1)") {
+            HStack {
+                numberField("X", $x)
+                numberField("Y", $y)
+                numberField("Scale", $scale)
+                numberField("Rotation", $rotation)
+                numberField("Opacity", $opacity)
+                Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
+            }
+        }
+        .padding(8)
+        .onAppear(perform: loadValues)
+    }
+
+    private func numberField(_ title: String, _ value: Binding<Double>) -> some View {
+        TextField(title, value: value, format: .number.precision(.fractionLength(0...2)))
+            .textFieldStyle(.roundedBorder)
+            .frame(minWidth: 55)
+    }
+
+    private func loadValues() {
+        guard let track = shot.tracks.first(where: { if case .layer(let id) = $0.target { return id == layerID }; return false }) else { return }
+        let values = track.values(at: frame)
+        x = values["x"] ?? 0
+        y = values["y"] ?? 0
+        scale = values["scale"] ?? 1
+        rotation = values["rotation"] ?? 0
+        opacity = values["opacity"] ?? 1
+    }
+
+    private func setKeyframe() {
+        let values = ["x": x, "y": y, "scale": scale, "rotation": rotation, "opacity": min(max(opacity, 0), 1)]
+        if let trackIndex = shot.tracks.firstIndex(where: { if case .layer(let id) = $0.target { return id == layerID }; return false }) {
+            shot.tracks[trackIndex].keyframes.removeAll { $0.frame == frame }
+            shot.tracks[trackIndex].keyframes.append(Keyframe(frame: frame, values: values, interpolation: .easeInOut))
+        } else {
+            shot.tracks.append(Track(name: "Transform", layerID: layerID, keyframes: [Keyframe(frame: frame, values: values, interpolation: .easeInOut)]))
+        }
+    }
+}
+
+private struct CanvasPreview: View {
+    let shot: Shot?
+    let frame: Int
+    let assets: [String: Data]
+    let canvas: RSSCore.Canvas
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = fittedSize(in: geometry.size)
+            ZStack {
+                Color.black
+                ForEach((shot?.layers ?? []).reversed()) { layer in
+                    if layer.isVisible,
+                       let source = shot?.xSheet.drawing(for: layer.id, at: frame) ?? layer.source,
+                       let data = assets[URL(filePath: source.relativePath).lastPathComponent],
+                       let image = NSImage(data: data) {
+                        let values = trackValues(for: layer.id)
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .scaleEffect(values["scale"] ?? 1)
+                            .rotationEffect(.degrees(values["rotation"] ?? 0))
+                            .offset(x: values["x"] ?? 0, y: -(values["y"] ?? 0))
+                            .opacity(layer.opacity * (values["opacity"] ?? 1))
+                    }
+                }
+                if shot?.layers.contains(where: { $0.source != nil }) != true {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled").font(.system(size: 44))
+                        Text("Import an image to begin")
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            .shadow(radius: 12)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func fittedSize(in available: CGSize) -> CGSize {
+        let scale = min(available.width / Double(canvas.width), available.height / Double(canvas.height))
+        return CGSize(width: Double(canvas.width) * scale, height: Double(canvas.height) * scale)
+    }
+
+    private func trackValues(for layerID: UUID) -> [String: Double] {
+        shot?.tracks.first {
+            if case .layer(let id) = $0.target { return id == layerID }
+            return false
+        }?.values(at: frame) ?? [:]
+    }
+}
+
+private struct TimelineView: View {
+    @Binding var shot: Shot
+    let selectedLayerID: UUID?
+    @Binding var playhead: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("X-Sheet / Exposure").font(.headline)
+            HStack {
+                Slider(value: Binding(get: { Double(playhead) }, set: { playhead = Int($0.rounded()) }), in: 0...Double(max(shot.frameCount - 1, 1)), step: 1)
+                Text("F\(playhead + 1)").monospacedDigit().frame(width: 48)
+            }
+            HStack(spacing: 2) {
+                ForEach(0..<min(shot.frameCount, 48), id: \.self) { frame in
+                    Rectangle()
+                        .fill(frame == playhead ? Color.orange : frame.isMultiple(of: 6) ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2))
+                        .frame(minWidth: 2, maxWidth: .infinity, minHeight: 26)
+                        .onTapGesture { playhead = frame }
+                }
+            }
+            HStack {
+                Text("\(shot.frameCount) frames").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Add 2-frame Exposure") { addExposure() }
+                    .disabled(selectedLayerID == nil)
+            }
+        }
+        .padding()
+    }
+
+    private func addExposure() {
+        guard let layerID = selectedLayerID,
+              let source = shot.layers.first(where: { $0.id == layerID })?.source else { return }
+        let count = min(2, shot.frameCount - playhead)
+        let end = playhead + count
+        shot.xSheet.exposures.removeAll {
+            $0.layerID == layerID && $0.startFrame < end && playhead < $0.startFrame + $0.frameCount
+        }
+        shot.xSheet.exposures.append(Exposure(layerID: layerID, startFrame: playhead, frameCount: count, drawing: source))
+    }
+}

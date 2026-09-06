@@ -1,0 +1,473 @@
+import Foundation
+
+public struct FrameRate: Codable, Hashable, Sendable {
+    public var numerator: Int
+    public var denominator: Int
+
+    public init(_ numerator: Int = 24, denominator: Int = 1) {
+        precondition(numerator > 0 && denominator > 0)
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+
+    public var value: Double { Double(numerator) / Double(denominator) }
+}
+
+public struct Canvas: Codable, Hashable, Sendable {
+    public var width: Int
+    public var height: Int
+
+    public init(width: Int = 1920, height: Int = 1080) {
+        precondition(width > 0 && height > 0)
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum LockPolicy: String, Codable, CaseIterable, Sendable {
+    case hardPixel = "HARD_PIXEL"
+    case layer = "LAYER"
+    case structure = "STRUCTURE"
+    case identity = "IDENTITY"
+    case style = "STYLE"
+    case free = "FREE"
+}
+
+public struct AssetReference: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var relativePath: String
+
+    public init(id: UUID = UUID(), name: String, relativePath: String) {
+        self.id = id
+        self.name = name
+        self.relativePath = relativePath
+    }
+}
+
+public enum ReferenceApproval: String, Codable, CaseIterable, Sendable {
+    case generated, approved, rejected
+}
+
+public enum ReferenceRole: String, Codable, CaseIterable, Sendable {
+    case front, threeQuarter, side, back, fullBody, face, expression, costume, color, environment, style, other
+}
+
+public struct BibleReference: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID { asset.id }
+    public var asset: AssetReference
+    public var role: ReferenceRole
+    public var approval: ReferenceApproval
+    public var notes: String
+
+    public init(asset: AssetReference, role: ReferenceRole = .other, approval: ReferenceApproval = .generated, notes: String = "") {
+        self.asset = asset
+        self.role = role
+        self.approval = approval
+        self.notes = notes
+    }
+}
+
+public struct CharacterAppearance: Codable, Hashable, Sendable {
+    public var hair: String
+    public var face: String
+    public var body: String
+    public var accessories: [String]
+
+    public init(hair: String = "", face: String = "", body: String = "", accessories: [String] = []) {
+        self.hair = hair
+        self.face = face
+        self.body = body
+        self.accessories = accessories
+    }
+}
+
+public struct StructuredCharacterAsset: Codable, Hashable, Sendable {
+    public var semanticLayers: [AssetReference]
+    public var depth: AssetReference?
+    public var rig: AssetReference?
+    public var mesh: AssetReference?
+
+    public init(semanticLayers: [AssetReference] = [], depth: AssetReference? = nil, rig: AssetReference? = nil, mesh: AssetReference? = nil) {
+        self.semanticLayers = semanticLayers
+        self.depth = depth
+        self.rig = rig
+        self.mesh = mesh
+    }
+}
+
+public struct ModelBindings: Codable, Hashable, Sendable {
+    public var imageIdentityAdapter: String?
+    public var videoIdentityAdapter: String?
+    public var styleAdapter: String?
+
+    public init(imageIdentityAdapter: String? = nil, videoIdentityAdapter: String? = nil, styleAdapter: String? = nil) {
+        self.imageIdentityAdapter = imageIdentityAdapter
+        self.videoIdentityAdapter = videoIdentityAdapter
+        self.styleAdapter = styleAdapter
+    }
+}
+
+public struct CharacterBible: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var description: String
+    public var references: [BibleReference]
+    public var identityNotes: [String]
+    public var appearance: CharacterAppearance
+    public var costumes: [String]
+    public var expressions: [String]
+    public var structuredAsset: StructuredCharacterAsset
+    public var models: ModelBindings
+
+    public init(id: UUID = UUID(), name: String, description: String = "", references: [BibleReference] = [], identityNotes: [String] = [], appearance: CharacterAppearance = .init(), costumes: [String] = [], expressions: [String] = [], structuredAsset: StructuredCharacterAsset = .init(), models: ModelBindings = .init()) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.references = references
+        self.identityNotes = identityNotes
+        self.appearance = appearance
+        self.costumes = costumes
+        self.expressions = expressions
+        self.structuredAsset = structuredAsset
+        self.models = models
+    }
+
+    public var approvedReferences: [AssetReference] { references.filter { $0.approval == .approved }.map(\.asset) }
+}
+
+public struct LocationBible: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var description: String
+    public var references: [BibleReference]
+    public var layout: AssetReference?
+    public var depth: AssetReference?
+
+    public init(id: UUID = UUID(), name: String, description: String = "", references: [BibleReference] = [], layout: AssetReference? = nil, depth: AssetReference? = nil) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.references = references
+        self.layout = layout
+        self.depth = depth
+    }
+}
+
+public struct StyleDimension: Codable, Hashable, Sendable {
+    public var notes: String
+    public var references: [BibleReference]
+
+    public init(notes: String = "", references: [BibleReference] = []) {
+        self.notes = notes
+        self.references = references
+    }
+}
+
+public struct StyleBible: Codable, Hashable, Sendable {
+    public var characterDesign: StyleDimension
+    public var lineArt: StyleDimension
+    public var coloring: StyleDimension
+    public var shading: StyleDimension
+    public var backgroundArt: StyleDimension
+    public var lighting: StyleDimension
+    public var motion: StyleDimension
+    public var compositing: StyleDimension
+
+    public init(characterDesign: StyleDimension = .init(), lineArt: StyleDimension = .init(), coloring: StyleDimension = .init(), shading: StyleDimension = .init(), backgroundArt: StyleDimension = .init(), lighting: StyleDimension = .init(), motion: StyleDimension = .init(), compositing: StyleDimension = .init()) {
+        self.characterDesign = characterDesign
+        self.lineArt = lineArt
+        self.coloring = coloring
+        self.shading = shading
+        self.backgroundArt = backgroundArt
+        self.lighting = lighting
+        self.motion = motion
+        self.compositing = compositing
+    }
+
+    public var dimensions: [StyleDimension] { [characterDesign, lineArt, coloring, shading, backgroundArt, lighting, motion, compositing] }
+}
+
+public enum LayerKind: String, Codable, CaseIterable, Sendable {
+    case character, background, prop, effect, adjustment
+}
+
+public struct Layer: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var kind: LayerKind
+    public var source: AssetReference?
+    public var lockPolicy: LockPolicy
+    public var isVisible: Bool
+    public var opacity: Double
+
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.source = source
+        self.lockPolicy = lockPolicy
+        self.isVisible = isVisible
+        self.opacity = min(max(opacity, 0), 1)
+    }
+}
+
+public enum Interpolation: String, Codable, CaseIterable, Sendable {
+    case hold, linear, easeInOut
+}
+
+public struct Keyframe: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var frame: Int
+    public var values: [String: Double]
+    public var interpolation: Interpolation
+
+    public init(id: UUID = UUID(), frame: Int, values: [String: Double], interpolation: Interpolation = .linear) {
+        precondition(frame >= 0)
+        self.id = id
+        self.frame = frame
+        self.values = values
+        self.interpolation = interpolation
+    }
+}
+
+public enum TrackTarget: Codable, Hashable, Sendable {
+    case layer(UUID)
+    case camera
+    case worldTime
+}
+
+public struct Track: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var target: TrackTarget
+    public var keyframes: [Keyframe]
+
+    public init(id: UUID = UUID(), name: String, target: TrackTarget, keyframes: [Keyframe] = []) {
+        self.id = id
+        self.name = name
+        self.target = target
+        self.keyframes = keyframes
+    }
+
+    public init(id: UUID = UUID(), name: String, layerID: UUID, keyframes: [Keyframe] = []) {
+        self.init(id: id, name: name, target: .layer(layerID), keyframes: keyframes)
+    }
+
+    public func values(at frame: Int) -> [String: Double] {
+        let sorted = keyframes.sorted { $0.frame < $1.frame }
+        guard let first = sorted.first else { return [:] }
+        guard frame > first.frame else { return first.values }
+        guard let upperIndex = sorted.firstIndex(where: { $0.frame >= frame }) else { return sorted.last!.values }
+        let upper = sorted[upperIndex]
+        if upper.frame == frame { return upper.values }
+        let lower = sorted[upperIndex - 1]
+        guard lower.interpolation != .hold else { return lower.values }
+        var amount = Double(frame - lower.frame) / Double(upper.frame - lower.frame)
+        if lower.interpolation == .easeInOut { amount = amount * amount * (3 - 2 * amount) }
+        return Set(lower.values.keys).union(upper.values.keys).reduce(into: [:]) { result, key in
+            let start = lower.values[key] ?? upper.values[key] ?? 0
+            let end = upper.values[key] ?? start
+            result[key] = start + (end - start) * amount
+        }
+    }
+}
+
+public struct Exposure: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var layerID: UUID
+    public var startFrame: Int
+    public var frameCount: Int
+    public var drawing: AssetReference?
+
+    public init(id: UUID = UUID(), layerID: UUID, startFrame: Int, frameCount: Int = 1, drawing: AssetReference? = nil) {
+        precondition(startFrame >= 0 && frameCount > 0)
+        self.id = id
+        self.layerID = layerID
+        self.startFrame = startFrame
+        self.frameCount = frameCount
+        self.drawing = drawing
+    }
+}
+
+public struct XSheet: Codable, Hashable, Sendable {
+    public var exposures: [Exposure]
+    public init(exposures: [Exposure] = []) { self.exposures = exposures }
+
+    public func drawing(for layerID: UUID, at frame: Int) -> AssetReference? {
+        exposures.first {
+            $0.layerID == layerID && $0.startFrame <= frame && frame < $0.startFrame + $0.frameCount
+        }?.drawing
+    }
+}
+
+public struct InteractionConstraint: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var subjectLayerID: UUID
+    public var subjectAnchor: String
+    public var objectLayerID: UUID
+    public var objectAnchor: String
+    public var startFrame: Int
+    public var endFrame: Int
+    public var maintainsContact: Bool
+
+    public init(id: UUID = UUID(), subjectLayerID: UUID, subjectAnchor: String, objectLayerID: UUID, objectAnchor: String, startFrame: Int, endFrame: Int, maintainsContact: Bool = true) {
+        self.id = id
+        self.subjectLayerID = subjectLayerID
+        self.subjectAnchor = subjectAnchor
+        self.objectLayerID = objectLayerID
+        self.objectAnchor = objectAnchor
+        self.startFrame = startFrame
+        self.endFrame = endFrame
+        self.maintainsContact = maintainsContact
+    }
+}
+
+public struct Take: Codable, Hashable, Sendable, Identifiable {
+    public enum Status: String, Codable, Sendable { case queued, rendering, completed, failed }
+
+    public var id: UUID
+    public var number: Int
+    public var rendererID: String
+    public var createdAt: Date
+    public var status: Status
+    public var outputRelativePath: String?
+    public var notes: String
+
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "") {
+        self.id = id
+        self.number = number
+        self.rendererID = rendererID
+        self.createdAt = createdAt
+        self.status = status
+        self.outputRelativePath = outputRelativePath
+        self.notes = notes
+    }
+}
+
+public struct Shot: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var frameCount: Int
+    public var layers: [Layer]
+    public var tracks: [Track]
+    public var xSheet: XSheet
+    public var constraints: [InteractionConstraint]
+    public var takes: [Take]
+    public var preferredRendererID: String?
+
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
+        precondition(frameCount > 0)
+        self.id = id
+        self.name = name
+        self.frameCount = frameCount
+        self.layers = layers
+        self.tracks = tracks
+        self.xSheet = xSheet
+        self.constraints = constraints
+        self.takes = takes
+        self.preferredRendererID = preferredRendererID
+    }
+}
+
+public struct RSSProject: Codable, Hashable, Sendable, Identifiable {
+    public static let currentSchemaVersion = 1
+
+    public var id: UUID
+    public var schemaVersion: Int
+    public var name: String
+    public var canvas: Canvas
+    public var frameRate: FrameRate
+    public var characters: [CharacterBible]
+    public var locations: [LocationBible]
+    public var style: StyleBible
+    public var shots: [Shot]
+
+    public init(id: UUID = UUID(), name: String, canvas: Canvas = .init(), frameRate: FrameRate = .init(), characters: [CharacterBible] = [], locations: [LocationBible] = [], style: StyleBible = .init(), shots: [Shot] = []) {
+        self.id = id
+        self.schemaVersion = Self.currentSchemaVersion
+        self.name = name
+        self.canvas = canvas
+        self.frameRate = frameRate
+        self.characters = characters
+        self.locations = locations
+        self.style = style
+        self.shots = shots
+    }
+}
+
+public enum ProjectValidationError: LocalizedError, Equatable {
+    case invalidShotDuration(shot: String, seconds: Double)
+    case missingLayerReference(track: String)
+    case exposureOutsideShot(shot: String)
+    case overlappingExposures(shot: String)
+    case invalidConstraint(shot: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidShotDuration(let shot, let seconds):
+            "\(shot) is \(seconds.formatted()) seconds; shots must be 2–10 seconds."
+        case .missingLayerReference(let track):
+            "Track \(track) references a layer that does not exist."
+        case .exposureOutsideShot(let shot):
+            "An exposure in \(shot) extends beyond the shot."
+        case .overlappingExposures(let shot):
+            "Two exposures overlap on the same layer in \(shot)."
+        case .invalidConstraint(let shot):
+            "An interaction constraint in \(shot) has invalid layers or timing."
+        }
+    }
+}
+
+public extension RSSProject {
+    func validate() throws {
+        for shot in shots {
+            let seconds = Double(shot.frameCount) / frameRate.value
+            guard (2...10).contains(seconds) else {
+                throw ProjectValidationError.invalidShotDuration(shot: shot.name, seconds: seconds)
+            }
+            let layerIDs = Set(shot.layers.map(\.id))
+            guard shot.tracks.allSatisfy({ track in
+                if case .layer(let id) = track.target { return layerIDs.contains(id) }
+                return true
+            }) else {
+                let track = shot.tracks.first {
+                    if case .layer(let id) = $0.target { return !layerIDs.contains(id) }
+                    return false
+                }!
+                throw ProjectValidationError.missingLayerReference(track: track.name)
+            }
+            guard shot.xSheet.exposures.allSatisfy({
+                layerIDs.contains($0.layerID) && $0.startFrame + $0.frameCount <= shot.frameCount
+            }) else {
+                throw ProjectValidationError.exposureOutsideShot(shot: shot.name)
+            }
+            for layerID in layerIDs {
+                let exposures = shot.xSheet.exposures.filter { $0.layerID == layerID }.sorted { $0.startFrame < $1.startFrame }
+                for pair in zip(exposures, exposures.dropFirst()) where pair.0.startFrame + pair.0.frameCount > pair.1.startFrame {
+                    throw ProjectValidationError.overlappingExposures(shot: shot.name)
+                }
+            }
+            guard shot.constraints.allSatisfy({
+                layerIDs.contains($0.subjectLayerID)
+                    && layerIDs.contains($0.objectLayerID)
+                    && $0.startFrame >= 0
+                    && $0.startFrame <= $0.endFrame
+                    && $0.endFrame < shot.frameCount
+            }) else {
+                throw ProjectValidationError.invalidConstraint(shot: shot.name)
+            }
+        }
+    }
+}
+
+public extension RSSProject {
+    static var starter: RSSProject {
+        let character = Layer(name: "Character", kind: .character, lockPolicy: .identity)
+        let background = Layer(name: "Background", kind: .background, lockPolicy: .hardPixel)
+        return RSSProject(
+            name: "Untitled Anime",
+            shots: [Shot(name: "SH010", layers: [character, background])]
+        )
+    }
+}

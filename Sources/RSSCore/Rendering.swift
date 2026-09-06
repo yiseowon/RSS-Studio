@@ -1,0 +1,194 @@
+import Foundation
+
+public enum RenderQuality: String, Codable, Sendable { case preview, final }
+
+public enum LayerRenderMode: String, Codable, Sendable {
+    case restoreOriginalPixels
+    case reuseApprovedLayer
+    case regenerateWithStructure
+    case regenerateWithIdentity
+    case regenerateWithStyle
+    case regenerateFreely
+}
+
+public struct LayerRenderInstruction: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID { layerID }
+    public var layerID: UUID
+    public var layerName: String
+    public var mode: LayerRenderMode
+    public var source: AssetReference?
+}
+
+public struct RenderPlan: Codable, Hashable, Sendable {
+    public var projectID: UUID
+    public var shotID: UUID
+    public var quality: RenderQuality
+    public var canvas: Canvas
+    public var frameRate: FrameRate
+    public var frameCount: Int
+    public var layers: [LayerRenderInstruction]
+    public var tracks: [Track]
+    public var xSheet: XSheet
+    public var constraints: [InteractionConstraint]
+    public var characters: [CharacterBible]
+    public var locations: [LocationBible]
+    public var style: StyleBible
+}
+
+public struct RenderPlanCompiler: Sendable {
+    public init() {}
+
+    public func compile(_ request: RenderRequest) throws -> RenderPlan {
+        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
+            throw RenderError.shotNotFound(request.shotID)
+        }
+        return RenderPlan(
+            projectID: request.project.id,
+            shotID: shot.id,
+            quality: request.quality,
+            canvas: request.project.canvas,
+            frameRate: request.project.frameRate,
+            frameCount: shot.frameCount,
+            layers: shot.layers.filter(\.isVisible).map {
+                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, mode: mode(for: $0.lockPolicy), source: $0.source)
+            },
+            tracks: shot.tracks,
+            xSheet: shot.xSheet,
+            constraints: shot.constraints,
+            characters: request.project.characters,
+            locations: request.project.locations,
+            style: request.project.style
+        )
+    }
+
+    private func mode(for policy: LockPolicy) -> LayerRenderMode {
+        switch policy {
+        case .hardPixel: .restoreOriginalPixels
+        case .layer: .reuseApprovedLayer
+        case .structure: .regenerateWithStructure
+        case .identity: .regenerateWithIdentity
+        case .style: .regenerateWithStyle
+        case .free: .regenerateFreely
+        }
+    }
+}
+
+public struct RenderRequest: Sendable {
+    public var project: RSSProject
+    public var shotID: UUID
+    public var quality: RenderQuality
+    public var outputDirectory: URL
+    public var assets: [String: Data]
+
+    public init(project: RSSProject, shotID: UUID, quality: RenderQuality, outputDirectory: URL, assets: [String: Data] = [:]) {
+        self.project = project
+        self.shotID = shotID
+        self.quality = quality
+        self.outputDirectory = outputDirectory
+        self.assets = assets
+    }
+
+    public func data(for reference: AssetReference) -> Data? {
+        assets[URL(filePath: reference.relativePath).lastPathComponent]
+    }
+}
+
+public struct RenderResult: Sendable {
+    public var rendererID: String
+    public var outputURL: URL
+    public var elapsed: Duration
+
+    public init(rendererID: String, outputURL: URL, elapsed: Duration) {
+        self.rendererID = rendererID
+        self.outputURL = outputURL
+        self.elapsed = elapsed
+    }
+}
+
+public enum RendererCapability: String, Codable, Hashable, Sendable {
+    case deterministicLayers, imageEdit, segmentation, depth, videoGeneration, upscaling
+}
+
+public protocol ShotRenderer: Sendable {
+    var id: String { get }
+    var displayName: String { get }
+    var capabilities: Set<RendererCapability> { get }
+    func canRender(_ request: RenderRequest) async -> Bool
+    func render(_ request: RenderRequest) async throws -> RenderResult
+}
+
+public enum RenderError: LocalizedError {
+    case shotNotFound(UUID)
+    case noRenderer
+    case rendererNotFound(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .shotNotFound(let id): "Shot not found: \(id)"
+        case .noRenderer: "No compatible renderer is registered."
+        case .rendererNotFound(let id): "Renderer not found: \(id)"
+        }
+    }
+}
+
+public actor RenderRouter {
+    private var renderers: [String: any ShotRenderer] = [:]
+    private var registrationOrder: [String] = []
+
+    public init() {}
+
+    public func register(_ renderer: any ShotRenderer) {
+        if renderers[renderer.id] == nil { registrationOrder.append(renderer.id) }
+        renderers[renderer.id] = renderer
+    }
+
+    public func availableRenderers() -> [(id: String, name: String)] {
+        renderers.values.map { ($0.id, $0.displayName) }.sorted { $0.name < $1.name }
+    }
+
+    public func renderer(for request: RenderRequest) async throws -> any ShotRenderer {
+        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
+            throw RenderError.shotNotFound(request.shotID)
+        }
+        if let preferred = shot.preferredRendererID {
+            guard let renderer = renderers[preferred] else { throw RenderError.rendererNotFound(preferred) }
+            if await renderer.canRender(request) { return renderer }
+        }
+        for id in registrationOrder {
+            if let renderer = renderers[id], await renderer.canRender(request) { return renderer }
+        }
+        throw RenderError.noRenderer
+    }
+}
+
+public actor ShotEngine {
+    private let router: RenderRouter
+
+    public init(router: RenderRouter) { self.router = router }
+
+    public func render(_ request: RenderRequest) async throws -> RenderResult {
+        let renderer = try await router.renderer(for: request)
+        return try await renderer.render(request)
+    }
+}
+
+/// Keeps the editor runnable before ML backends are installed. It writes a render manifest,
+/// which also serves as the stable handoff contract for future MLX/Core ML adapters.
+public struct ManifestRenderer: ShotRenderer {
+    public let id = "local.manifest"
+    public let displayName = "Local Manifest Preview"
+    public let capabilities: Set<RendererCapability> = [.deterministicLayers]
+
+    public init() {}
+    public func canRender(_ request: RenderRequest) async -> Bool { true }
+
+    public func render(_ request: RenderRequest) async throws -> RenderResult {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let manifest = try RenderPlanCompiler().compile(request)
+        try FileManager.default.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
+        let output = request.outputDirectory.appending(path: "\(request.shotID)-\(request.quality.rawValue)-\(UUID()).json")
+        try JSONEncoder.rss.encode(manifest).write(to: output, options: .atomic)
+        return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+}
