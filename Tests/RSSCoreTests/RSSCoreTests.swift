@@ -168,3 +168,14 @@ import Testing
     let request = AssetProcessRequest(source: AssetReference(name: "A", relativePath: "Assets/a.png"), sourceData: Data(), points: [], outputDirectory: FileManager.default.temporaryDirectory)
     await #expect(throws: AssetProcessingError.self) { try await processor.process(request) }
 }
+
+@Test func maskBrushAddsAndErasesPixels() throws {
+    let colorSpace = CGColorSpaceCreateDeviceGray()
+    let blank = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+    let png = CIContext().pngRepresentation(of: blank, format: .L8, colorSpace: colorSpace)!
+    let editor = MaskRasterEditor()
+    let added = try editor.applying(points: [MaskPoint(x: 0.5, y: 0.5, label: .foreground)], radius: 0.2, mode: .add, to: png)
+    #expect(added != png)
+    let erased = try editor.applying(points: [MaskPoint(x: 0.5, y: 0.5, label: .background)], radius: 0.2, mode: .erase, to: added)
+    #expect(erased != added)
+}

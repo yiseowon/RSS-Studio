@@ -110,6 +110,12 @@ public struct MetalCompositorRenderer: ShotRenderer {
             guard var image = imageCache[assetName] else {
                 throw CompositeRenderError.unreadableAsset(source.name)
             }
+            if let mask = layer.mask, let maskData = request.data(for: mask), let maskImage = CIImage(data: maskData) {
+                image = image.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: image.extent),
+                    kCIInputMaskImageKey: maskImage
+                ])
+            }
             image = image.transformed(by: .init(translationX: -image.extent.minX, y: -image.extent.minY))
             let scale = min(bounds.width / image.extent.width, bounds.height / image.extent.height)
             image = image.transformed(by: .init(scaleX: scale, y: scale))

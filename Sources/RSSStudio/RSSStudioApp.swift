@@ -9,6 +9,8 @@ private enum SidebarSelection: Hashable {
     case style
 }
 
+private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
+
 @main
 struct RSSStudioApp: App {
     var body: some Scene {
@@ -24,7 +26,7 @@ private struct EditorView: View {
     @State private var selection: SidebarSelection?
     @State private var selectedLayerID: UUID?
     @State private var playhead = 0
-    @State private var maskPointLabel = MaskPointLabel.foreground
+    @State private var canvasTool = CanvasTool.foreground
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
 
@@ -103,12 +105,14 @@ private struct EditorView: View {
         switch selection {
         case .shot:
             if let index = selectedShotIndex {
-                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: assets, canvas: project.canvas, selectedLayerID: selectedLayerID, pointLabel: maskPointLabel)
+                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool)
                     .navigationTitle(project.shots[index].name)
                     .toolbar {
-                        Picker("Mask Point", selection: $maskPointLabel) {
-                            Text("Foreground").tag(MaskPointLabel.foreground)
-                            Text("Background").tag(MaskPointLabel.background)
+                        Picker("Mask Tool", selection: $canvasTool) {
+                            Text("FG Point").tag(CanvasTool.foreground)
+                            Text("BG Point").tag(CanvasTool.background)
+                            Text("Add Brush").tag(CanvasTool.brushAdd)
+                            Text("Erase Brush").tag(CanvasTool.brushErase)
                         }
                         .pickerStyle(.segmented)
                     }
@@ -232,6 +236,13 @@ private struct LayerInspector: View {
                     if isSegmenting { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 8)
+                if shot.layers.first(where: { $0.id == selectedLayerID })?.approval == .generated {
+                    HStack {
+                        Button("Approve", systemImage: "checkmark.circle.fill") { approve(layerID: selectedLayerID) }
+                        Button("Reject", systemImage: "xmark.circle") { reject(layerID: selectedLayerID) }
+                    }
+                    .padding(.horizontal, 8)
+                }
             }
             Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
@@ -297,12 +308,9 @@ private struct LayerInspector: View {
                 let result = try await processor.process(request)
                 let token = UUID().uuidString
                 let maskName = "\(token)-mask.png"
-                let cutoutName = "\(token)-cutout.png"
                 assets[maskName] = result.maskData
-                assets[cutoutName] = result.cutoutData
                 let mask = AssetReference(name: "\(source.name) Mask", relativePath: "Assets/\(maskName)")
-                let cutout = AssetReference(name: "\(source.name) Cutout", relativePath: "Assets/\(cutoutName)")
-                let newLayer = Layer(name: cutout.name, kind: shot.layers[index].kind, source: cutout, lockPolicy: .layer, mask: mask)
+                let newLayer = Layer(name: "\(source.name) Cutout", kind: shot.layers[index].kind, source: source, lockPolicy: .layer, mask: mask, approval: .generated)
                 shot.layers.insert(newLayer, at: index)
                 selectedLayerID = newLayer.id
             } catch {
@@ -310,6 +318,19 @@ private struct LayerInspector: View {
             }
             isSegmenting = false
         }
+    }
+
+    private func approve(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        shot.layers[index].approval = .approved
+        shot.layers[index].lockPolicy = .layer
+    }
+
+    private func reject(layerID: UUID) {
+        guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        if let mask = shot.layers[index].mask { assets.removeValue(forKey: URL(filePath: mask.relativePath).lastPathComponent) }
+        shot.layers.remove(at: index)
+        selectedLayerID = nil
     }
 }
 
@@ -368,10 +389,10 @@ private struct LayerTransformEditor: View {
 private struct CanvasPreview: View {
     @Binding var shot: Shot
     let frame: Int
-    let assets: [String: Data]
+    @Binding var assets: [String: Data]
     let canvas: RSSCore.Canvas
     let selectedLayerID: UUID?
-    let pointLabel: MaskPointLabel
+    let tool: CanvasTool
 
     var body: some View {
         GeometryReader { geometry in
@@ -384,9 +405,7 @@ private struct CanvasPreview: View {
                        let data = assets[URL(filePath: source.relativePath).lastPathComponent],
                        let image = NSImage(data: data) {
                         let values = trackValues(for: layer.id)
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
+                        LayerPreviewImage(image: image, mask: layer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }.flatMap(NSImage.init(data:)))
                             .scaleEffect(values["scale"] ?? 1)
                             .rotationEffect(.degrees(values["rotation"] ?? 0))
                             .offset(x: values["x"] ?? 0, y: -(values["y"] ?? 0))
@@ -413,16 +432,29 @@ private struct CanvasPreview: View {
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             .shadow(radius: 12)
             .contentShape(Rectangle())
-            .onTapGesture { location in
+            .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
                 guard let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) else { return }
                 let originX = (geometry.size.width - size.width) / 2
                 let originY = (geometry.size.height - size.height) / 2
                 let imageRect = selectedImageRect(in: size) ?? CGRect(origin: .zero, size: size)
-                let localX = location.x - originX
-                let localY = location.y - originY
-                guard imageRect.contains(CGPoint(x: localX, y: localY)) else { return }
-                shot.layers[index].maskPoints.append(MaskPoint(x: (localX - imageRect.minX) / imageRect.width, y: (localY - imageRect.minY) / imageRect.height, label: pointLabel))
-            }
+                let normalize: (CGPoint) -> MaskPoint? = { location in
+                    let local = CGPoint(x: location.x - originX, y: location.y - originY)
+                    guard imageRect.contains(local) else { return nil }
+                    return MaskPoint(x: (local.x - imageRect.minX) / imageRect.width, y: (local.y - imageRect.minY) / imageRect.height, label: .foreground)
+                }
+                switch tool {
+                case .foreground, .background:
+                    guard var point = normalize(drag.location) else { return }
+                    point.label = tool == .foreground ? .foreground : .background
+                    shot.layers[index].maskPoints.append(point)
+                case .brushAdd, .brushErase:
+                    guard let mask = shot.layers[index].mask,
+                          let data = assets[URL(filePath: mask.relativePath).lastPathComponent],
+                          let start = normalize(drag.startLocation), let end = normalize(drag.location) else { return }
+                    let maskName = URL(filePath: mask.relativePath).lastPathComponent
+                    if let edited = try? MaskRasterEditor().applying(points: [start, end], radius: 0.02, mode: tool == .brushAdd ? .add : .erase, to: data) { assets[maskName] = edited }
+                }
+            })
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -447,6 +479,18 @@ private struct CanvasPreview: View {
         let scale = min(size.width / image.size.width, size.height / image.size.height)
         let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
+    }
+}
+
+private struct LayerPreviewImage: View {
+    let image: NSImage
+    let mask: NSImage?
+
+    var body: some View {
+        Image(nsImage: image).resizable().scaledToFit()
+            .mask {
+                if let mask { Image(nsImage: mask).resizable().scaledToFit() } else { Rectangle() }
+            }
     }
 }
 

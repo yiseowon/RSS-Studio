@@ -31,6 +31,7 @@ swift run RSSStudio
 - Layer Track의 hold/linear/ease 보간과 위치·회전·크기·opacity 애니메이션
 - playhead 기반 레이어 transform keyframe 편집기
 - 캔버스 foreground/background 점 프롬프트와 SAM 2.1 MLX RGBA 분리
+- Add/Erase mask brush, 원본+mask 합성, generated layer 승인·거절
 
 ## SAM 2.1 개발 환경
 
