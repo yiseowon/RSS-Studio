@@ -39,6 +39,7 @@ public struct RenderPlan: Codable, Hashable, Sendable {
     public var tracks: [Track]
     public var xSheet: XSheet
     public var constraints: [InteractionConstraint]
+    public var audioClips: [AudioClip]
     public var characters: [CharacterBible]
     public var locations: [LocationBible]
     public var style: StyleBible
@@ -64,6 +65,7 @@ public struct RenderPlanCompiler: Sendable {
             tracks: shot.tracks,
             xSheet: shot.xSheet,
             constraints: shot.constraints,
+            audioClips: shot.audioClips,
             characters: request.project.characters,
             locations: request.project.locations,
             style: request.project.style
@@ -106,6 +108,7 @@ public struct RenderRequest: Sendable {
             tracks: plan.tracks,
             xSheet: plan.xSheet,
             constraints: plan.constraints,
+            audioClips: plan.audioClips,
             preferredRendererID: rendererID
         )
         var project = RSSProject(

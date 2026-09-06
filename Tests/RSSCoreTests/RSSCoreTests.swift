@@ -166,6 +166,27 @@ import Testing
     #expect(abs(duration.seconds - 2) < 0.01)
 }
 
+@Test func metalCompositorMixesShotAudioIntoTake() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let audioURL = root.appending(path: "tone.caf")
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+    let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100)!
+    buffer.frameLength = 44_100
+    try file.write(from: buffer)
+    let audio = AssetReference(name: "Tone", relativePath: "Assets/tone.caf")
+    let clip = AudioClip(name: "Tone", source: audio, startFrame: 0, frameCount: 2)
+    let image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let png = CIContext().pngRepresentation(of: image, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
+    let source = AssetReference(name: "Black", relativePath: "Assets/black.png")
+    let shot = Shot(name: "SH010", frameCount: 2, layers: [Layer(name: "BG", kind: .background, source: source)], audioClips: [clip])
+    let project = RSSProject(name: "Audio", canvas: Canvas(width: 64, height: 64), frameRate: FrameRate(1), shots: [shot])
+    let request = RenderRequest(project: project, shotID: shot.id, quality: .preview, outputDirectory: root, assets: ["black.png": png, "tone.caf": try Data(contentsOf: audioURL)])
+    let result = try await MetalCompositorRenderer().render(request)
+    #expect(try await AVURLAsset(url: result.outputURL).loadTracks(withMediaType: .audio).count == 1)
+}
+
 @Test func sequenceExporterConcatenatesPromotedTakesInShotOrder() async throws {
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     let image = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
@@ -354,6 +375,21 @@ import Testing
     #expect(shot.xSheet.exposures[0].frameCount == 8)
     #expect(shot.constraints[0].endFrame == 47)
     try RSSProject(name: "Resize", shots: [shot]).validate()
+}
+
+@Test func audioClipsPersistDuplicateAndTrimWithShot() throws {
+    let source = AssetReference(name: "Dialogue", relativePath: "Assets/dialogue.wav")
+    let clip = AudioClip(name: "Line 1", source: source, startFrame: 20, frameCount: 40, gain: 0.8)
+    var shot = Shot(name: "SH010", frameCount: 80, audioClips: [clip])
+    let copy = shot.duplicated()
+    #expect(copy.audioClips.count == 1)
+    #expect(copy.audioClips[0].id != clip.id)
+    #expect(copy.audioClips[0].source == source)
+    shot.resize(to: 48)
+    #expect(shot.audioClips[0].frameCount == 28)
+    let project = RSSProject(name: "Audio", shots: [shot])
+    try project.validate()
+    #expect(try ProjectStore().decode(ProjectStore().encode(project)).shots[0].audioClips == shot.audioClips)
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {

@@ -305,6 +305,7 @@ private struct LayerInspector: View {
     @Binding var playhead: Int
     let frameRate: FrameRate
     @State private var isImporting = false
+    @State private var isImportingAudio = false
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
@@ -408,6 +409,8 @@ private struct LayerInspector: View {
             Divider()
             InteractionEditor(shot: $shot, frame: playhead)
             Divider()
+            AudioClipEditor(shot: $shot)
+            Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
                 Divider()
@@ -426,6 +429,7 @@ private struct LayerInspector: View {
         .navigationTitle("Shot")
         .toolbar {
             Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
+            Button("Import Audio", systemImage: "waveform.badge.plus") { isImportingAudio = true }
             Button("Add Layer", systemImage: "square.3.layers.3d") {
                 let layer = Layer(name: "Layer \(shot.layers.count + 1)", kind: .character)
                 shot.layers.insert(layer, at: 0)
@@ -443,6 +447,19 @@ private struct LayerInspector: View {
                 let layer = Layer(name: reference.name, kind: .character, source: reference, lockPolicy: .identity)
                 shot.layers.insert(layer, at: 0)
                 selectedLayerID = layer.id
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $isImportingAudio, allowedContentTypes: [.audio]) { result in
+            do {
+                let url = try result.get()
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+                assets[storedName] = try Data(contentsOf: url)
+                let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
+                shot.audioClips.append(AudioClip(name: reference.name, source: reference, startFrame: playhead, frameCount: shot.frameCount - playhead))
             } catch {
                 importError = error.localizedDescription
             }
@@ -566,6 +583,35 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct AudioClipEditor: View {
+    @Binding var shot: Shot
+
+    var body: some View {
+        GroupBox("Audio") {
+            if shot.audioClips.isEmpty {
+                Text("Import dialogue, ambience, or effects from the toolbar.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach($shot.audioClips) { $clip in
+                    HStack {
+                        Button { clip.isMuted.toggle() } label: {
+                            Image(systemName: clip.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        }.buttonStyle(.plain)
+                        TextField("Clip Name", text: $clip.name).textFieldStyle(.plain)
+                        Stepper("Start F\(clip.startFrame + 1)", value: $clip.startFrame, in: 0...max(shot.frameCount - 1, 0))
+                        Stepper("\(clip.frameCount)f", value: $clip.frameCount, in: 1...max(shot.frameCount - clip.startFrame, 1))
+                        Slider(value: $clip.gain, in: 0...2).frame(width: 80)
+                        Text("\(clip.gain, format: .number.precision(.fractionLength(1)))×").monospacedDigit().frame(width: 32)
+                        Button("Delete", systemImage: "trash", role: .destructive) { shot.audioClips.removeAll { $0.id == clip.id } }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+            }
+        }
+        .padding(8)
     }
 }
 

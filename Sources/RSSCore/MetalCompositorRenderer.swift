@@ -33,9 +33,10 @@ public struct MetalCompositorRenderer: ShotRenderer {
     }
 
     public func render(_ request: RenderRequest) async throws -> RenderResult {
-        try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) {
+        let video = try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) {
             try Self.renderSynchronously(request)
         }.value
+        return try await Self.muxAudioIfNeeded(video, request: request)
     }
 
     static func compositeFrame(_ request: RenderRequest, frameNumber: Int) throws -> CIImage {
@@ -108,7 +109,53 @@ public struct MetalCompositorRenderer: ShotRenderer {
     }
 
     private static func renderShot(from plan: RenderPlan) -> Shot {
-        Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints)
+        Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints, audioClips: plan.audioClips)
+    }
+
+    private static func muxAudioIfNeeded(_ video: RenderResult, request: RenderRequest) async throws -> RenderResult {
+        let plan = try RenderPlanCompiler().compile(request)
+        let clips = plan.audioClips.filter { !$0.isMuted }
+        guard !clips.isEmpty else { return video }
+        let composition = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: video.outputURL)
+        let videoDuration = try await videoAsset.load(.duration)
+        guard let sourceVideo = try await videoAsset.loadTracks(withMediaType: .video).first,
+              let targetVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { return video }
+        try targetVideo.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: sourceVideo, at: .zero)
+        targetVideo.preferredTransform = try await sourceVideo.load(.preferredTransform)
+
+        var mixParameters: [AVMutableAudioMixInputParameters] = []
+        var temporaryAudio: [URL] = []
+        defer { for url in temporaryAudio { try? FileManager.default.removeItem(at: url) } }
+        for clip in clips {
+            guard let data = request.data(for: clip.source) else { continue }
+            let suffix = URL(filePath: clip.source.relativePath).pathExtension
+            let temporary = request.outputDirectory.appending(path: "\(UUID()).\(suffix.isEmpty ? "audio" : suffix)")
+            try data.write(to: temporary, options: .atomic)
+            temporaryAudio.append(temporary)
+            let asset = AVURLAsset(url: temporary)
+            guard let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first,
+                  let targetAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+            let assetDuration = try await asset.load(.duration)
+            let desired = CMTime(seconds: Double(clip.frameCount) / plan.frameRate.value, preferredTimescale: 600)
+            let duration = CMTimeMinimum(assetDuration, desired)
+            let start = CMTime(seconds: Double(clip.startFrame) / plan.frameRate.value, preferredTimescale: 600)
+            try targetAudio.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: sourceAudio, at: start)
+            let parameters = AVMutableAudioMixInputParameters(track: targetAudio)
+            parameters.setVolume(Float(clip.gain), at: start)
+            mixParameters.append(parameters)
+        }
+        guard !mixParameters.isEmpty else { return video }
+        let output = request.outputDirectory.appending(path: "\(request.shotID)-\(request.quality.rawValue)-\(UUID())-audio.mov")
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw CompositeRenderError.cannotStartEncoding("Could not create audio exporter")
+        }
+        let audioMix = AVMutableAudioMix()
+        audioMix.inputParameters = mixParameters
+        exporter.audioMix = audioMix
+        try await exporter.export(to: output, as: .mov)
+        try? FileManager.default.removeItem(at: video.outputURL)
+        return RenderResult(rendererID: video.rendererID, outputURL: output, elapsed: video.elapsed)
     }
 
     private static func composite(shot: Shot, frameNumber: Int, request: RenderRequest, bounds: CGRect, imageCache: inout [String: CIImage]) throws -> CIImage {

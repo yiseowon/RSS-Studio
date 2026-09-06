@@ -370,6 +370,26 @@ public struct InteractionConstraint: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public struct AudioClip: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var source: AssetReference
+    public var startFrame: Int
+    public var frameCount: Int
+    public var gain: Double
+    public var isMuted: Bool
+
+    public init(id: UUID = UUID(), name: String, source: AssetReference, startFrame: Int, frameCount: Int, gain: Double = 1, isMuted: Bool = false) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.startFrame = startFrame
+        self.frameCount = frameCount
+        self.gain = max(gain, 0)
+        self.isMuted = isMuted
+    }
+}
+
 public struct Take: Codable, Hashable, Sendable, Identifiable {
     public enum Status: String, Codable, Sendable { case queued, rendering, completed, failed }
 
@@ -422,10 +442,11 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var tracks: [Track]
     public var xSheet: XSheet
     public var constraints: [InteractionConstraint]
+    public var audioClips: [AudioClip]
     public var takes: [Take]
     public var preferredRendererID: String?
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -434,8 +455,25 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.tracks = tracks
         self.xSheet = xSheet
         self.constraints = constraints
+        self.audioClips = audioClips
         self.takes = takes
         self.preferredRendererID = preferredRendererID
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, takes, preferredRendererID }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        frameCount = try values.decode(Int.self, forKey: .frameCount)
+        layers = try values.decodeIfPresent([Layer].self, forKey: .layers) ?? []
+        tracks = try values.decodeIfPresent([Track].self, forKey: .tracks) ?? []
+        xSheet = try values.decodeIfPresent(XSheet.self, forKey: .xSheet) ?? .init()
+        constraints = try values.decodeIfPresent([InteractionConstraint].self, forKey: .constraints) ?? []
+        audioClips = try values.decodeIfPresent([AudioClip].self, forKey: .audioClips) ?? []
+        takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
+        preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
     }
 
     public mutating func promoteTake(_ id: UUID) {
@@ -474,6 +512,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             tracks: copiedTracks,
             xSheet: copiedXSheet,
             constraints: copiedConstraints,
+            audioClips: audioClips.map { AudioClip(name: $0.name, source: $0.source, startFrame: $0.startFrame, frameCount: $0.frameCount, gain: $0.gain, isMuted: $0.isMuted) },
             preferredRendererID: preferredRendererID
         )
     }
@@ -529,6 +568,10 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         for index in constraints.indices {
             constraints[index].endFrame = min(constraints[index].endFrame, newFrameCount - 1)
         }
+        audioClips.removeAll { $0.startFrame >= newFrameCount }
+        for index in audioClips.indices {
+            audioClips[index].frameCount = min(audioClips[index].frameCount, newFrameCount - audioClips[index].startFrame)
+        }
     }
 
     public func keyframeFrames(for layerID: UUID?) -> [Int] {
@@ -574,6 +617,7 @@ public enum ProjectValidationError: LocalizedError, Equatable {
     case overlappingExposures(shot: String)
     case invalidConstraint(shot: String)
     case multiplePromotedTakes(shot: String)
+    case invalidAudioClip(shot: String)
 
     public var errorDescription: String? {
         switch self {
@@ -589,6 +633,8 @@ public enum ProjectValidationError: LocalizedError, Equatable {
             "An interaction constraint in \(shot) has invalid layers or timing."
         case .multiplePromotedTakes(let shot):
             "\(shot) has more than one promoted take."
+        case .invalidAudioClip(let shot):
+            "An audio clip in \(shot) is outside the shot duration."
         }
     }
 }
@@ -603,6 +649,9 @@ public extension RSSProject {
             let layerIDs = Set(shot.layers.map(\.id))
             guard shot.takes.filter(\.isPromoted).count <= 1 else {
                 throw ProjectValidationError.multiplePromotedTakes(shot: shot.name)
+            }
+            guard shot.audioClips.allSatisfy({ $0.startFrame >= 0 && $0.frameCount > 0 && $0.startFrame + $0.frameCount <= shot.frameCount }) else {
+                throw ProjectValidationError.invalidAudioClip(shot: shot.name)
             }
             guard shot.tracks.allSatisfy({ track in
                 if case .layer(let id) = track.target { return layerIDs.contains(id) }
