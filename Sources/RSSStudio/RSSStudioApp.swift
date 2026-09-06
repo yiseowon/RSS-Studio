@@ -65,6 +65,7 @@ private struct EditorView: View {
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
     @State private var isPlaying = false
+    @State private var projectCheckReport: String?
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -124,6 +125,8 @@ private struct EditorView: View {
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
                 Menu("Export", systemImage: "square.and.arrow.up") {
+                    Button("Check Project", systemImage: "checklist") { checkProject() }
+                    Divider()
                     Button("Sequence Movie", systemImage: "rectangle.stack.badge.play") { exportSequence() }
                     Button("Subtitles (SRT)", systemImage: "captions.bubble") { exportSubtitles() }
                 }
@@ -149,6 +152,11 @@ private struct EditorView: View {
         .onChange(of: selection) {
             isPlaying = false
             playhead = 0
+        }
+        .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
+            Button("OK") { projectCheckReport = nil }
+        } message: {
+            Text(projectCheckReport ?? "")
         }
     }
 
@@ -305,6 +313,14 @@ private struct EditorView: View {
         } catch {
             renderStatus = error.localizedDescription
         }
+    }
+
+    private func checkProject() {
+        let issues = ProductionChecker().check(project)
+        projectCheckReport = issues.isEmpty ? "Ready for final export." : issues.map {
+            let symbol = switch $0.severity { case .blocking: "⛔️"; case .warning: "⚠️"; case .info: "ℹ️" }
+            return "\(symbol) \($0.message)"
+        }.joined(separator: "\n")
     }
 
     private func renderDirectory(projectID: UUID, shotID: UUID) throws -> URL {

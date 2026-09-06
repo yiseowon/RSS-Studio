@@ -427,6 +427,18 @@ import Testing
     #expect(srt.contains("00:00:01,500 --> 00:00:02,000\nWorld"))
 }
 
+@Test func productionCheckerFindsActionableShotProblems() {
+    var shot = Shot(name: "SH010")
+    shot.layers = [Layer(name: "Pending", kind: .character, approval: .generated)]
+    shot.dialogueCues = [DialogueCue(text: "Hello", startFrame: 0, endFrame: 12)]
+
+    let issues = ProductionChecker().check(RSSProject(name: "Check", shots: [shot]))
+    #expect(issues.contains { $0.id.contains("promoted-take") })
+    #expect(issues.contains { $0.message.contains("has no image") })
+    #expect(issues.contains { $0.message.contains("needs approval") })
+    #expect(issues.contains { $0.message.contains("has no visemes") })
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)
