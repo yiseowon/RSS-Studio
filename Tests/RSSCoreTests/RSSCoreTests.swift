@@ -451,6 +451,10 @@ import Testing
 
     let runtime = QwenImageEditRuntime(executableURL: executable, cacheURL: root.appending(path: "cache"))
     #expect(runtime.isReady)
+    let blobs = root.appending(path: "cache/models--AbstractFramework--qwen-image-edit-2511-4bit/blobs")
+    try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+    try Data().write(to: blobs.appending(path: "weights.incomplete"))
+    #expect(!runtime.isModelReady)
 }
 
 @Test func qwenProcessorRunsExternalMLXContract() async throws {

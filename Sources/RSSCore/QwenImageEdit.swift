@@ -98,7 +98,10 @@ public struct QwenImageEditRuntime: Equatable, Sendable {
 
     public var isRuntimeReady: Bool { FileManager.default.isExecutableFile(atPath: executableURL.path) }
     public var isModelReady: Bool {
-        let snapshots = cacheURL.appending(path: "models--AbstractFramework--qwen-image-edit-2511-4bit/snapshots")
+        let repository = cacheURL.appending(path: "models--AbstractFramework--qwen-image-edit-2511-4bit")
+        let snapshots = repository.appending(path: "snapshots")
+        if let files = FileManager.default.enumerator(at: repository, includingPropertiesForKeys: nil),
+           files.compactMap({ $0 as? URL }).contains(where: { $0.pathExtension == "incomplete" }) { return false }
         guard let folders = try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil) else { return false }
         return folders.contains { FileManager.default.fileExists(atPath: $0.appending(path: "model_index.json").path) }
     }
