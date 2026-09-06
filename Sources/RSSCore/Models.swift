@@ -324,6 +324,18 @@ public struct XSheet: Codable, Hashable, Sendable {
             $0.layerID == layerID && $0.startFrame <= frame && frame < $0.startFrame + $0.frameCount
         }?.drawing
     }
+
+    public mutating func setExposure(layerID: UUID, startFrame: Int, frameCount: Int, drawing: AssetReference?) {
+        let endFrame = startFrame + frameCount
+        exposures.removeAll {
+            $0.layerID == layerID && $0.startFrame < endFrame && startFrame < $0.startFrame + $0.frameCount
+        }
+        exposures.append(Exposure(layerID: layerID, startFrame: startFrame, frameCount: frameCount, drawing: drawing))
+    }
+
+    public mutating func removeExposure(_ id: UUID) {
+        exposures.removeAll { $0.id == id }
+    }
 }
 
 public struct InteractionConstraint: Codable, Hashable, Sendable, Identifiable {

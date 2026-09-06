@@ -259,6 +259,22 @@ import Testing
     #expect(throws: ProjectValidationError.self) { try project.validate() }
 }
 
+@Test func xSheetSetExposureReplacesOnlyOverlappingCells() {
+    let layerID = UUID()
+    let otherID = UUID()
+    var sheet = XSheet(exposures: [
+        Exposure(layerID: layerID, startFrame: 0, frameCount: 2),
+        Exposure(layerID: layerID, startFrame: 4, frameCount: 2),
+        Exposure(layerID: otherID, startFrame: 1, frameCount: 4)
+    ])
+    sheet.setExposure(layerID: layerID, startFrame: 1, frameCount: 3, drawing: nil)
+    #expect(sheet.exposures.filter { $0.layerID == layerID }.map(\.startFrame).sorted() == [1, 4])
+    #expect(sheet.exposures.contains { $0.layerID == otherID })
+    let inserted = sheet.exposures.first { $0.layerID == layerID && $0.startFrame == 1 }!
+    sheet.removeExposure(inserted.id)
+    #expect(!sheet.exposures.contains { $0.id == inserted.id })
+}
+
 @Test func duplicatingShotRemapsProductionRelationshipsAndDropsTakes() throws {
     let actor = Layer(name: "Actor", kind: .character)
     let prop = Layer(name: "Prop", kind: .prop)

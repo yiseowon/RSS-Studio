@@ -386,6 +386,8 @@ private struct LayerInspector: View {
             CameraKeyframeEditor(shot: $shot, frame: playhead)
                 .id("camera-\(playhead)")
             Divider()
+            InteractionEditor(shot: $shot, frame: playhead)
+            Divider()
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
                 Divider()
@@ -544,6 +546,73 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct InteractionEditor: View {
+    @Binding var shot: Shot
+    let frame: Int
+    @State private var subjectID: UUID?
+    @State private var objectID: UUID?
+    @State private var subjectAnchor = "hand"
+    @State private var objectAnchor = "handle"
+
+    var body: some View {
+        GroupBox("Interaction Constraints") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Picker("Subject", selection: $subjectID) {
+                        Text("Subject").tag(UUID?.none)
+                        ForEach(shot.layers) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    TextField("Anchor", text: $subjectAnchor).textFieldStyle(.roundedBorder)
+                    Picker("Object", selection: $objectID) {
+                        Text("Object").tag(UUID?.none)
+                        ForEach(shot.layers) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    TextField("Anchor", text: $objectAnchor).textFieldStyle(.roundedBorder)
+                    Button("Add Contact", systemImage: "link") { addConstraint() }
+                        .disabled(subjectID == nil || objectID == nil || subjectID == objectID)
+                }
+                ForEach(shot.constraints) { constraint in
+                    HStack {
+                        Text(description(for: constraint)).font(.caption)
+                        Spacer()
+                        Toggle("Maintain", isOn: binding(for: constraint.id)).labelsHidden()
+                        Button("Delete", systemImage: "xmark.circle") { shot.constraints.removeAll { $0.id == constraint.id } }
+                            .labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(8)
+    }
+
+    private func addConstraint() {
+        guard let subjectID, let objectID, subjectID != objectID else { return }
+        shot.constraints.append(InteractionConstraint(
+            subjectLayerID: subjectID,
+            subjectAnchor: subjectAnchor,
+            objectLayerID: objectID,
+            objectAnchor: objectAnchor,
+            startFrame: frame,
+            endFrame: min(frame + 11, shot.frameCount - 1)
+        ))
+    }
+
+    private func binding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { shot.constraints.first(where: { $0.id == id })?.maintainsContact ?? false },
+            set: { value in
+                if let index = shot.constraints.firstIndex(where: { $0.id == id }) { shot.constraints[index].maintainsContact = value }
+            }
+        )
+    }
+
+    private func description(for constraint: InteractionConstraint) -> String {
+        let subject = shot.layers.first { $0.id == constraint.subjectLayerID }?.name ?? "Missing"
+        let object = shot.layers.first { $0.id == constraint.objectLayerID }?.name ?? "Missing"
+        return "\(subject).\(constraint.subjectAnchor) → \(object).\(constraint.objectAnchor) · F\(constraint.startFrame + 1)–\(constraint.endFrame + 1)"
     }
 }
 
@@ -844,6 +913,7 @@ private struct TimelineView: View {
     @Binding var shot: Shot
     let selectedLayerID: UUID?
     @Binding var playhead: Int
+    @State private var exposureLength = 2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -863,8 +933,28 @@ private struct TimelineView: View {
             HStack {
                 Text("\(shot.frameCount) frames").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Add 2-frame Exposure") { addExposure() }
+                Picker("Exposure", selection: $exposureLength) {
+                    ForEach(1...4, id: \.self) { Text("\($0)s").tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+                Button("Set Exposure") { addExposure() }
                     .disabled(selectedLayerID == nil)
+            }
+            if let selectedLayerID {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(shot.xSheet.exposures.filter { $0.layerID == selectedLayerID }.sorted { $0.startFrame < $1.startFrame }) { exposure in
+                            HStack(spacing: 4) {
+                                Button("F\(exposure.startFrame + 1)–\(exposure.startFrame + exposure.frameCount)") { playhead = exposure.startFrame }
+                                Button("Delete", systemImage: "xmark.circle") { shot.xSheet.removeExposure(exposure.id) }
+                                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                        }
+                    }
+                }
             }
         }
         .padding()
@@ -873,11 +963,7 @@ private struct TimelineView: View {
     private func addExposure() {
         guard let layerID = selectedLayerID,
               let source = shot.layers.first(where: { $0.id == layerID })?.source else { return }
-        let count = min(2, shot.frameCount - playhead)
-        let end = playhead + count
-        shot.xSheet.exposures.removeAll {
-            $0.layerID == layerID && $0.startFrame < end && playhead < $0.startFrame + $0.frameCount
-        }
-        shot.xSheet.exposures.append(Exposure(layerID: layerID, startFrame: playhead, frameCount: count, drawing: source))
+        let count = min(exposureLength, shot.frameCount - playhead)
+        shot.xSheet.setExposure(layerID: layerID, startFrame: playhead, frameCount: count, drawing: source)
     }
 }
