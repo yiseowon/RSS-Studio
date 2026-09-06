@@ -229,11 +229,19 @@ import Testing
     object.removeValue(forKey: "isPromoted")
     let migrated = try JSONDecoder.rss.decode(Take.self, from: JSONSerialization.data(withJSONObject: object))
     #expect(!migrated.isPromoted)
+    #expect(migrated.parentTakeID == nil)
 
     let first = Take(number: 1, rendererID: "a", status: .completed, isPromoted: true)
     let second = Take(number: 2, rendererID: "b", status: .completed, isPromoted: true)
     let project = RSSProject(name: "Invalid", shots: [Shot(name: "SH010", takes: [first, second])])
     #expect(throws: ProjectValidationError.self) { try project.validate() }
+}
+
+@Test func retakeLineageSurvivesPersistence() throws {
+    let parent = Take(number: 1, rendererID: "test", status: .completed)
+    let child = Take(number: 2, rendererID: "test", status: .completed, parentTakeID: parent.id)
+    let decoded = try JSONDecoder.rss.decode(Take.self, from: JSONEncoder.rss.encode(child))
+    #expect(decoded.parentTakeID == parent.id)
 }
 
 @Test func xSheetHoldsDrawingAndRejectsOverlap() throws {
@@ -268,6 +276,42 @@ import Testing
     #expect(copy.constraints[0].subjectLayerID == copy.layers[0].id)
     #expect(copy.constraints[0].objectLayerID == copy.layers[1].id)
     try RSSProject(name: "Copy", shots: [copy]).validate()
+}
+
+@Test func layerDuplicationAndRemovalMaintainTracksAndXSheet() throws {
+    let layer = Layer(name: "Actor", kind: .character)
+    let other = Layer(name: "Prop", kind: .prop)
+    let track = Track(name: "Move", layerID: layer.id, keyframes: [Keyframe(frame: 0, values: ["x": 10])])
+    let exposure = Exposure(layerID: layer.id, startFrame: 0)
+    let constraint = InteractionConstraint(subjectLayerID: layer.id, subjectAnchor: "hand", objectLayerID: other.id, objectAnchor: "handle", startFrame: 0, endFrame: 10)
+    var shot = Shot(name: "SH010", layers: [layer, other], tracks: [track], xSheet: XSheet(exposures: [exposure]), constraints: [constraint])
+    guard let copyID = shot.duplicateLayer(layer.id) else { Issue.record("Expected duplicated layer"); return }
+    #expect(shot.layers.first(where: { $0.id == copyID })?.name == "Actor Copy")
+    #expect(shot.tracks.contains { $0.target == .layer(copyID) })
+    #expect(shot.xSheet.exposures.contains { $0.layerID == copyID })
+    shot.removeLayer(layer.id)
+    #expect(!shot.tracks.contains { $0.target == .layer(layer.id) })
+    #expect(!shot.xSheet.exposures.contains { $0.layerID == layer.id })
+    #expect(shot.constraints.isEmpty)
+    try RSSProject(name: "Layers", shots: [shot]).validate()
+}
+
+@Test func shrinkingShotTrimsFrameBoundProductionData() throws {
+    let actor = Layer(name: "Actor", kind: .character)
+    let prop = Layer(name: "Prop", kind: .prop)
+    let track = Track(name: "Move", layerID: actor.id, keyframes: [
+        Keyframe(frame: 20, values: ["x": 1]), Keyframe(frame: 70, values: ["x": 2])
+    ])
+    let exposure = Exposure(layerID: actor.id, startFrame: 40, frameCount: 20)
+    let removedExposure = Exposure(layerID: actor.id, startFrame: 70, frameCount: 2)
+    let constraint = InteractionConstraint(subjectLayerID: actor.id, subjectAnchor: "hand", objectLayerID: prop.id, objectAnchor: "handle", startFrame: 20, endFrame: 70)
+    var shot = Shot(name: "SH010", frameCount: 80, layers: [actor, prop], tracks: [track], xSheet: XSheet(exposures: [exposure, removedExposure]), constraints: [constraint])
+    shot.resize(to: 48)
+    #expect(shot.tracks[0].keyframes.map(\.frame) == [20])
+    #expect(shot.xSheet.exposures.count == 1)
+    #expect(shot.xSheet.exposures[0].frameCount == 8)
+    #expect(shot.constraints[0].endFrame == 47)
+    try RSSProject(name: "Resize", shots: [shot]).validate()
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {

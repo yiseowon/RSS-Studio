@@ -360,8 +360,9 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     public var notes: String
     public var isPromoted: Bool
     public var renderPlan: RenderPlan?
+    public var parentTakeID: UUID?
 
-    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil) {
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil, parentTakeID: UUID? = nil) {
         self.id = id
         self.number = number
         self.rendererID = rendererID
@@ -371,9 +372,10 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         self.notes = notes
         self.isPromoted = isPromoted
         self.renderPlan = renderPlan
+        self.parentTakeID = parentTakeID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan }
+    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan, parentTakeID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -386,6 +388,7 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
         isPromoted = try values.decodeIfPresent(Bool.self, forKey: .isPromoted) ?? false
         renderPlan = try values.decodeIfPresent(RenderPlan.self, forKey: .renderPlan)
+        parentTakeID = try values.decodeIfPresent(UUID.self, forKey: .parentTakeID)
     }
 }
 
@@ -451,6 +454,59 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             constraints: copiedConstraints,
             preferredRendererID: preferredRendererID
         )
+    }
+
+    @discardableResult
+    public mutating func duplicateLayer(_ id: UUID) -> UUID? {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return nil }
+        var layer = layers[index]
+        layer.id = UUID()
+        layer.name += " Copy"
+        layers.insert(layer, at: index + 1)
+        tracks += tracks.filter {
+            if case .layer(let layerID) = $0.target { return layerID == id }
+            return false
+        }.map { track in
+            var copy = track
+            copy.id = UUID()
+            copy.target = .layer(layer.id)
+            copy.keyframes = copy.keyframes.map { keyframe in
+                var keyframe = keyframe
+                keyframe.id = UUID()
+                return keyframe
+            }
+            return copy
+        }
+        xSheet.exposures += xSheet.exposures.filter { $0.layerID == id }.map {
+            Exposure(layerID: layer.id, startFrame: $0.startFrame, frameCount: $0.frameCount, drawing: $0.drawing)
+        }
+        return layer.id
+    }
+
+    public mutating func removeLayer(_ id: UUID) {
+        layers.removeAll { $0.id == id }
+        tracks.removeAll {
+            if case .layer(let layerID) = $0.target { return layerID == id }
+            return false
+        }
+        xSheet.exposures.removeAll { $0.layerID == id }
+        constraints.removeAll { $0.subjectLayerID == id || $0.objectLayerID == id }
+    }
+
+    public mutating func resize(to newFrameCount: Int) {
+        precondition(newFrameCount > 0)
+        frameCount = newFrameCount
+        for index in tracks.indices {
+            tracks[index].keyframes.removeAll { $0.frame >= newFrameCount }
+        }
+        xSheet.exposures.removeAll { $0.startFrame >= newFrameCount }
+        for index in xSheet.exposures.indices {
+            xSheet.exposures[index].frameCount = min(xSheet.exposures[index].frameCount, newFrameCount - xSheet.exposures[index].startFrame)
+        }
+        constraints.removeAll { $0.startFrame >= newFrameCount }
+        for index in constraints.indices {
+            constraints[index].endFrame = min(constraints[index].endFrame, newFrameCount - 1)
+        }
     }
 }
 

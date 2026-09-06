@@ -64,6 +64,7 @@ private struct EditorView: View {
     @State private var showsDepth = false
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
+    @State private var isPlaying = false
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -116,7 +117,9 @@ private struct EditorView: View {
         } content: {
             content
             .toolbar {
-                Button("Preview", systemImage: "play.fill") { render(.preview) }
+                Button(isPlaying ? "Stop" : "Play", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
+                    .disabled(selectedShotIndex == nil)
+                Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
@@ -132,13 +135,16 @@ private struct EditorView: View {
             }
         } detail: {
             if let index = selectedShotIndex {
-                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead)
+                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, frameRate: project.frameRate)
             } else {
                 ContentUnavailableView("Select a shot", systemImage: "film")
             }
         }
         .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
-        .onChange(of: selection) { playhead = 0 }
+        .onChange(of: selection) {
+            isPlaying = false
+            playhead = 0
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -244,6 +250,28 @@ private struct EditorView: View {
         }
     }
 
+    private func togglePlayback() {
+        guard let shotIndex = selectedShotIndex else { return }
+        if isPlaying {
+            isPlaying = false
+            return
+        }
+        if playhead >= project.shots[shotIndex].frameCount - 1 { playhead = 0 }
+        isPlaying = true
+        Task { @MainActor in
+            let frameDuration = UInt64(1_000_000_000 / max(project.frameRate.value, 1))
+            while isPlaying, let currentShot = selectedShotIndex {
+                try? await Task.sleep(nanoseconds: frameDuration)
+                guard isPlaying else { break }
+                if playhead >= project.shots[currentShot].frameCount - 1 {
+                    isPlaying = false
+                } else {
+                    playhead += 1
+                }
+            }
+        }
+    }
+
     private func renderDirectory(projectID: UUID, shotID: UUID) throws -> URL {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return support.appending(path: "RSS Studio/Renders/\(projectID)/\(shotID)", directoryHint: .isDirectory)
@@ -255,14 +283,29 @@ private struct LayerInspector: View {
     @Binding var assets: [String: Data]
     @Binding var selectedLayerID: UUID?
     @Binding var playhead: Int
+    let frameRate: FrameRate
     @State private var isImporting = false
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
     @State private var rendererChoices = [RendererChoice.metal, .manifest]
+    @State private var isRetaking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                TextField("Shot Name", text: $shot.name)
+                    .textFieldStyle(.roundedBorder)
+                Stepper("\(shot.frameCount) frames · \(Double(shot.frameCount) / frameRate.value, format: .number.precision(.fractionLength(1)))s", value: Binding(
+                    get: { shot.frameCount },
+                    set: { frames in
+                        shot.resize(to: frames)
+                        playhead = min(playhead, frames - 1)
+                    }
+                ), in: Int(ceil(2 * frameRate.value))...Int(floor(10 * frameRate.value)))
+                .monospacedDigit()
+            }
+            .padding(.horizontal, 8)
             Picker("Renderer", selection: $shot.preferredRendererID) {
                 Text("Automatic").tag(String?.none)
                 ForEach(rendererChoices) { choice in
@@ -281,7 +324,8 @@ private struct LayerInspector: View {
                                 Image(systemName: layer.isVisible ? "eye" : "eye.slash")
                             }
                             .buttonStyle(.plain)
-                            Text(layer.name)
+                            TextField("Layer Name", text: $layer.name)
+                                .textFieldStyle(.plain)
                             Spacer()
                             Picker("Kind", selection: $layer.kind) {
                                 ForEach(LayerKind.allCases, id: \.self) { kind in
@@ -299,6 +343,10 @@ private struct LayerInspector: View {
                             .frame(maxWidth: 130)
                         }
                         .tag(layer.id)
+                        .contextMenu {
+                            Button("Duplicate Layer", systemImage: "plus.square.on.square") { duplicateLayer(layer.id) }
+                            Button("Delete Layer", systemImage: "trash", role: .destructive) { deleteLayer(layer.id) }
+                        }
                     }
                     .onMove { shot.layers.move(fromOffsets: $0, toOffset: $1) }
                 }
@@ -342,7 +390,13 @@ private struct LayerInspector: View {
             if !shot.takes.isEmpty {
                 Divider()
                 List(Array(shot.takes.indices.reversed()), id: \.self) { index in
-                    TakeRow(take: $shot.takes[index], promote: { shot.promoteTake(shot.takes[index].id) }, delete: { deleteTake(at: index) })
+                    TakeRow(
+                        take: $shot.takes[index],
+                        promote: { shot.promoteTake(shot.takes[index].id) },
+                        retake: { retake(from: index) },
+                        delete: { deleteTake(at: index) },
+                        isRetaking: isRetaking
+                    )
                 }
                 .frame(minHeight: 150)
             }
@@ -404,6 +458,15 @@ private struct LayerInspector: View {
         }
     }
 
+    private func duplicateLayer(_ id: UUID) {
+        selectedLayerID = shot.duplicateLayer(id)
+    }
+
+    private func deleteLayer(_ id: UUID) {
+        shot.removeLayer(id)
+        if selectedLayerID == id { selectedLayerID = nil }
+    }
+
     private func approve(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers[index].approval = .approved
@@ -441,6 +504,42 @@ private struct LayerInspector: View {
         shot.takes.remove(at: index)
     }
 
+    private func retake(from index: Int) {
+        guard shot.takes.indices.contains(index),
+              let plan = shot.takes[index].renderPlan,
+              shot.takes[index].status == .completed else { return }
+        let parent = shot.takes[index]
+        let number = (shot.takes.map(\.number).max() ?? 0) + 1
+        let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: plan, parentTakeID: parent.id)
+        shot.takes.append(take)
+        isRetaking = true
+        Task {
+            do {
+                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let output = support.appending(path: "RSS Studio/Renders/\(plan.projectID)/\(plan.shotID)", directoryHint: .isDirectory)
+                let router = RenderRouter()
+                await router.register(MetalCompositorRenderer())
+                await router.register(ManifestRenderer())
+                let plugins = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
+                for plugin in try RendererPluginManifest.load(from: plugins) {
+                    await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
+                }
+                let request = RenderRequest(plan: plan, rendererID: parent.rendererID, outputDirectory: output, assets: assets)
+                let result = try await ShotEngine(router: router).render(request)
+                if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
+                    shot.takes[resultIndex].status = .completed
+                    shot.takes[resultIndex].outputRelativePath = result.outputURL.path
+                }
+            } catch {
+                if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
+                    shot.takes[resultIndex].status = .failed
+                    shot.takes[resultIndex].notes = error.localizedDescription
+                }
+            }
+            isRetaking = false
+        }
+    }
+
     private func reject(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
@@ -451,7 +550,9 @@ private struct LayerInspector: View {
 private struct TakeRow: View {
     @Binding var take: Take
     let promote: () -> Void
+    let retake: () -> Void
     let delete: () -> Void
+    let isRetaking: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -463,6 +564,8 @@ private struct TakeRow: View {
                 if take.status == .completed, let path = take.outputRelativePath {
                     Button("Open", systemImage: "play.rectangle") { NSWorkspace.shared.open(URL(filePath: path)) }
                     Button("Promote", systemImage: "star") { promote() }.disabled(take.isPromoted)
+                    Button("Retake", systemImage: "arrow.clockwise") { retake() }
+                        .disabled(take.renderPlan == nil || isRetaking)
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) { delete() }
                     .disabled(take.status == .rendering)
@@ -471,6 +574,10 @@ private struct TakeRow: View {
                 .textFieldStyle(.roundedBorder)
             if let plan = take.renderPlan {
                 Text("\(plan.quality.rawValue.capitalized) · \(plan.frameCount) frames · \(plan.layers.count) layers · \(plan.tracks.count) tracks")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if take.parentTakeID != nil {
+                Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
