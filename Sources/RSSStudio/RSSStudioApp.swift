@@ -620,6 +620,8 @@ private struct DialogueEditor: View {
                         Spacer()
                         Text("F\(cue.startFrame + 1)–\(cue.endFrame + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         Text("\(cue.visemes.count) visemes").font(.caption).foregroundStyle(.secondary)
+                        Button("Generate Visemes", systemImage: "mouth") { generateVisemes(cue.id) }
+                            .labelStyle(.iconOnly)
                         Button("Delete", systemImage: "trash", role: .destructive) { shot.dialogueCues.removeAll { $0.id == cue.id } }
                             .labelStyle(.iconOnly)
                     }
@@ -638,6 +640,12 @@ private struct DialogueEditor: View {
 
     private func speakerName(_ id: UUID?) -> String {
         characters.first { $0.id == id }?.name ?? "Unassigned"
+    }
+
+    private func generateVisemes(_ id: UUID) {
+        guard let index = shot.dialogueCues.firstIndex(where: { $0.id == id }) else { return }
+        let cue = shot.dialogueCues[index]
+        Task { shot.dialogueCues[index].visemes = (try? await TextVisemeProcessor().visemes(for: cue)) ?? [] }
     }
 }
 

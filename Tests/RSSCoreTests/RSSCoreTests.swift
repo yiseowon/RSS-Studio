@@ -407,6 +407,13 @@ import Testing
     #expect(throws: ProjectValidationError.self) { try RSSProject(name: "Invalid", characters: [character], shots: [shot]).validate() }
 }
 
+@Test func textVisemesStayInsideDialogueTiming() async throws {
+    let cue = DialogueCue(text: "아이오", startFrame: 10, endFrame: 20)
+    let visemes = try await TextVisemeProcessor().visemes(for: cue)
+    #expect(visemes.map(\.shape) == ["A", "I", "O"])
+    #expect(visemes.allSatisfy { (10...20).contains($0.frame) })
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)
