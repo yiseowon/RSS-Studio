@@ -538,6 +538,20 @@ import Testing
     #expect(fitted?.pixelsHigh == 256)
 }
 
+@Test func ltxAutomaticallyProtectsTwoDimensionalStyleAndSilencesOutput() {
+    var shot = Shot(name: "Anime", layers: [Layer(name: "Character", kind: .character, lockPolicy: .identity)])
+    shot.motionPrompt = "blink once"
+    let style = StyleBible(lineArt: StyleDimension(notes: "thin charcoal outlines"), coloring: StyleDimension(notes: "limited pastel palette"))
+    let prompt = LTXVideoRenderer.composedPrompt(for: shot, style: style)
+
+    #expect(prompt.contains("blink once"))
+    #expect(prompt.contains("2D hand-drawn cel animation"))
+    #expect(prompt.contains("exact character identity"))
+    #expect(prompt.contains("thin charcoal outlines"))
+    #expect(prompt.contains("limited pastel palette"))
+    #expect(prompt.contains("Silent visual shot"))
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)

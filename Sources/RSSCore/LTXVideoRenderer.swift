@@ -85,11 +85,31 @@ public struct LTXVideoRenderer: ShotRenderer {
         let preview = request.quality == .preview
         let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 256) : (768, 384)) : (preview ? (256, 512) : (384, 768))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
-        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--image", input.path, "--prompt", shot.motionPrompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "0", "--low-ram", "--quiet", "--output", raw.path])
+        let prompt = Self.composedPrompt(for: shot, style: request.project.style)
+        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--image", input.path, "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "0", "--low-ram", "--quiet", "--output", raw.path])
         let duration = Double(targetFrames) / request.project.frameRate.value
-        try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-c:a", "aac", output.path])
+        try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path])
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
         return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+
+    static func composedPrompt(for shot: Shot, style: StyleBible) -> String {
+        let strictIdentity = shot.layers.contains { $0.isVisible && [.hardPixel, .layer, .identity].contains($0.lockPolicy) }
+        var safeguards = [
+            "2D hand-drawn cel animation with clean stable line art and flat anime colors.",
+            strictIdentity
+                ? "Preserve the exact character identity, facial features, hairstyle, costume, colors, and body proportions from the reference image."
+                : "Preserve the character design and proportions from the reference image.",
+            "Maintain the original composition and a flat 2D illustration appearance; avoid 3D rendering, photorealism, new objects, and reframing."
+        ]
+        if !shot.tracks.contains(where: { $0.target == .camera }) {
+            safeguards.append("Keep the camera completely locked with no zoom, pan, tilt, or rotation.")
+        }
+        let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !styleNotes.isEmpty { safeguards.append("Project style: \(styleNotes.joined(separator: "; ")).") }
+        safeguards.append("Motion direction: \(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines))")
+        safeguards.append("Silent visual shot without music, dialogue, or sound effects.")
+        return safeguards.joined(separator: " ")
     }
 
     static func writeFittedPNG(_ data: Data, to output: URL, width: Int, height: Int) throws {
