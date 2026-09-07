@@ -13,6 +13,19 @@ private enum SidebarSelection: Hashable {
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
 private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "A/B" }
 private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", takes = "Takes" }
+private enum ProductionWorkspace: String, CaseIterable {
+    case project = "PROJECT", board = "BOARD", shot = "SHOT", edit = "EDIT", deliver = "DELIVER"
+
+    var icon: String {
+        switch self {
+        case .project: "folder"
+        case .board: "rectangle.grid.2x2"
+        case .shot: "viewfinder"
+        case .edit: "timeline.selection"
+        case .deliver: "square.and.arrow.up"
+        }
+    }
+}
 
 private struct StudioTaskProgress: Equatable {
     let title: String
@@ -103,6 +116,7 @@ private struct EditorView: View {
     @State private var projectCheckReport: String?
     @State private var showsProjectSettings = false
     @State private var activeTask: StudioTaskProgress?
+    @State private var workspace = ProductionWorkspace.shot
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -110,38 +124,99 @@ private struct EditorView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            StudioWorkspaceBar(
+                projectName: project.name,
+                workspace: $workspace,
+                isRendering: isRendering,
+                renderStatus: renderStatus,
+                addShot: addShot,
+                showSettings: { showsProjectSettings = true },
+                renderPreview: { render(.preview) },
+                renderFinal: { render(.final) }
+            )
+            Divider()
+            workspaceContent
+        }
+        .frame(minWidth: 1060, minHeight: 680)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .background(WorkspaceWindowFitter())
+        .overlay(alignment: .bottomLeading) {
+            if let activeTask {
+                StudioTaskProgressView(task: activeTask)
+                    .frame(width: 340)
+                    .padding(12)
+            }
+        }
+        .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
+        .onChange(of: selection) {
+            isPlaying = false
+            playhead = 0
+            selectedTakeID = nil
+            comparisonTakeID = nil
+            viewerMode = .edit
+        }
+        .onChange(of: workspace) {
+            switch workspace {
+            case .project:
+                selection = project.characters.first.map { .character($0.id) }
+                    ?? project.locations.first.map { .location($0.id) }
+                    ?? .style
+            case .board, .shot, .edit:
+                if selectedShotIndex == nil { selection = project.shots.first.map { .shot($0.id) } }
+            case .deliver:
+                break
+            }
+        }
+        .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
+            Button("OK") { projectCheckReport = nil }
+        } message: {
+            Text(projectCheckReport ?? "")
+        }
+        .sheet(isPresented: $showsProjectSettings) {
+            ProjectSettingsView(project: $project)
+        }
+    }
+
+    @ViewBuilder private var workspaceContent: some View {
+        switch workspace {
+        case .project:
+            projectWorkspace
+        case .board:
+            BoardWorkspace(project: $project, assets: $assets, selection: $selection) {
+                workspace = .shot
+            }
+        case .shot:
+            shotWorkspace
+        case .edit:
+            EditWorkspace(project: $project, selection: $selection, selectedTakeID: $selectedTakeID) {
+                workspace = .shot
+                viewerMode = .result
+            }
+        case .deliver:
+            DeliverWorkspace(project: project, isBusy: isRendering, check: checkProject, exportMovie: exportSequence, exportSubtitles: exportSubtitles)
+        }
+    }
+
+    private var shotWorkspace: some View {
         NavigationSplitView {
-            List(selection: $selection) {
-                Section("Shots") {
-                    ForEach(project.shots) { shot in
-                        shotRow(shot)
-                    }
-                }
-                Section("Bibles") {
-                    ForEach(project.characters) { character in
-                        characterRow(character)
-                    }
-                    ForEach(project.locations) { location in
-                        locationRow(location)
-                    }
-                    Label("Style Bible", systemImage: "paintpalette").tag(SidebarSelection.style)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationTitle(project.name)
-            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 300)
-            .toolbar {
-                Button("Add Shot", systemImage: "plus", action: addShot)
-                    .help("Add a new shot")
-                Menu("Add Bible", systemImage: "plus.rectangle.on.folder") {
-                    Button("Character", action: addCharacter)
-                    Button("Location", action: addLocation)
-                }
-                Button("Project Settings", systemImage: "gearshape") { showsProjectSettings = true }
-                    .help("Project resolution, frame rate, and name")
-            }
+            shotSidebar
         } content: {
-            content
+            VStack(spacing: 0) {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let index = selectedShotIndex {
+                    Divider()
+                    TimelineView(
+                        shot: $project.shots[index],
+                        selectedLayerID: selectedLayerID,
+                        playhead: $playhead,
+                        issueFrames: project.shots[index].takes.first(where: { $0.id == selectedTakeID })?.qualityReport?.issueFrames ?? []
+                    )
+                    .frame(minHeight: 150, idealHeight: 190, maxHeight: 240)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                }
+            }
             .navigationSplitViewColumnWidth(min: 620, ideal: 820)
             .toolbar {
                 Picker("Viewer", selection: $viewerMode) {
@@ -179,30 +254,42 @@ private struct EditorView: View {
             }
             .navigationSplitViewColumnWidth(min: 390, ideal: 470, max: 620)
         }
-        .background(WorkspaceWindowFitter())
-        .overlay(alignment: .bottomLeading) {
-            if let activeTask {
-                StudioTaskProgressView(task: activeTask)
-                    .frame(width: 340)
-                    .padding(12)
+    }
+
+    private var projectWorkspace: some View {
+        NavigationSplitView {
+            projectSidebar
+        } detail: {
+            content
+        }
+    }
+
+    private var shotSidebar: some View {
+        List(selection: $selection) {
+            Section("SHOTS") {
+                ForEach(project.shots) { shot in shotRow(shot) }
             }
         }
-        .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
-        .onChange(of: selection) {
-            isPlaying = false
-            playhead = 0
-            selectedTakeID = nil
-            comparisonTakeID = nil
-            viewerMode = .edit
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+    }
+
+    private var projectSidebar: some View {
+        List(selection: $selection) {
+            Section("CHARACTERS") {
+                ForEach(project.characters) { character in characterRow(character) }
+                Button("Add Character", systemImage: "plus", action: addCharacter)
+            }
+            Section("LOCATIONS") {
+                ForEach(project.locations) { location in locationRow(location) }
+                Button("Add Location", systemImage: "plus", action: addLocation)
+            }
+            Section("LOOK") {
+                Label("Style Bible", systemImage: "paintpalette").tag(SidebarSelection.style)
+            }
         }
-        .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
-            Button("OK") { projectCheckReport = nil }
-        } message: {
-            Text(projectCheckReport ?? "")
-        }
-        .sheet(isPresented: $showsProjectSettings) {
-            ProjectSettingsView(project: $project)
-        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
     }
 
     private func shotRow(_ shot: Shot) -> some View {
@@ -481,6 +568,285 @@ private struct EditorView: View {
     }
 }
 
+private struct StudioWorkspaceBar: View {
+    let projectName: String
+    @Binding var workspace: ProductionWorkspace
+    let isRendering: Bool
+    let renderStatus: String
+    let addShot: () -> Void
+    let showSettings: () -> Void
+    let renderPreview: () -> Void
+    let renderFinal: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "r.square.fill")
+                    .font(.title2)
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("RSS Studio").font(.headline)
+                    Text(projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(width: 190, alignment: .leading)
+
+            HStack(spacing: 2) {
+                ForEach(ProductionWorkspace.allCases, id: \.self) { item in
+                    Button {
+                        workspace = item
+                    } label: {
+                        VStack(spacing: 4) {
+                            Label(item.rawValue, systemImage: item.icon)
+                                .labelStyle(.titleAndIcon)
+                                .font(.caption.weight(.semibold))
+                            Capsule()
+                                .fill(workspace == item ? Color.accentColor : .clear)
+                                .frame(height: 2)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(workspace == item ? .primary : .secondary)
+                    .help("Open the \(item.rawValue.capitalized) workspace")
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 8) {
+                Label(isRendering ? renderStatus : "Saved automatically", systemImage: isRendering ? "gearshape.2" : "checkmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 160, alignment: .trailing)
+                Menu("Create", systemImage: "plus") {
+                    Button("New Shot", systemImage: "film.stack", action: addShot)
+                    Button("Project Settings", systemImage: "gearshape", action: showSettings)
+                }
+                .help("Create a shot or change project settings")
+                Menu("Render", systemImage: "play.rectangle") {
+                    Button("Create Preview", systemImage: "play.rectangle", action: renderPreview)
+                    Button("Create Final", systemImage: "film", action: renderFinal)
+                }
+                .disabled(isRendering)
+                .help("Render the selected shot")
+            }
+            .frame(width: 330, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 58)
+        .background(.bar)
+    }
+}
+
+private struct BoardWorkspace: View {
+    @Binding var project: RSSProject
+    @Binding var assets: [String: Data]
+    @Binding var selection: SidebarSelection?
+    let openShot: () -> Void
+
+    private var selectedIndex: Int? {
+        guard case .shot(let id) = selection else { return project.shots.indices.first }
+        return project.shots.firstIndex { $0.id == id }
+    }
+
+    var body: some View {
+        HSplitView {
+            List(selection: $selection) {
+                Section("SHOTS") {
+                    ForEach(project.shots) { shot in
+                        Label(shot.name, systemImage: "film.stack")
+                            .tag(SidebarSelection.shot(shot.id))
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
+
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210, maximum: 320), spacing: 14)], spacing: 14) {
+                    ForEach(Array(project.shots.enumerated()), id: \.element.id) { index, shot in
+                        Button {
+                            selection = .shot(shot.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ZStack {
+                                    Color.black
+                                    if let image = thumbnail(for: shot) {
+                                        Image(nsImage: image).resizable().scaledToFit()
+                                    } else {
+                                        Image(systemName: "photo").font(.largeTitle).foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .aspectRatio(16 / 9, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                HStack {
+                                    Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    Text(shot.name).font(.headline).lineLimit(1)
+                                    Spacer()
+                                    Text(String(format: "%.1fs", Double(shot.frameCount) / project.frameRate.value)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(9)
+                            .background(selection == .shot(shot.id) ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(selection == .shot(shot.id) ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: selection == .shot(shot.id) ? 2 : 1))
+                        }
+                        .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { openShot() })
+                    }
+                }
+                .padding(18)
+            }
+            .frame(minWidth: 500)
+
+            if let index = selectedIndex {
+                Form {
+                    Section("SHOT DETAILS") {
+                        TextField("Name", text: $project.shots[index].name)
+                        LabeledContent("Duration") { Text("\(project.shots[index].frameCount) frames") }
+                        TextField("Direction", text: $project.shots[index].motionPrompt, axis: .vertical).lineLimit(4...8)
+                    }
+                    Section {
+                        Button("Open in Shot Workspace", systemImage: "viewfinder", action: openShot)
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .formStyle(.grouped)
+                .frame(minWidth: 280, idealWidth: 330, maxWidth: 420)
+            }
+        }
+    }
+
+    private func thumbnail(for shot: Shot) -> NSImage? {
+        guard let path = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source?.relativePath else { return nil }
+        return assets[URL(filePath: path).lastPathComponent].flatMap(NSImage.init(data:))
+    }
+}
+
+private struct EditWorkspace: View {
+    @Binding var project: RSSProject
+    @Binding var selection: SidebarSelection?
+    @Binding var selectedTakeID: UUID?
+    let openTake: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sequence").font(.title2.weight(.semibold))
+                    Text("Arrange promoted Takes and review the full cut.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(project.shots.count) shots · \(totalDuration, specifier: "%.1f")s")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(16)
+            Divider()
+            ScrollView([.horizontal, .vertical]) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 3) {
+                        ForEach(Array(project.shots.enumerated()), id: \.element.id) { index, shot in
+                            Button {
+                                selection = .shot(shot.id)
+                                selectedTakeID = shot.takes.first(where: { $0.isPromoted })?.id
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("\(index + 1)  \(shot.name)").font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text(shot.takes.contains(where: { $0.isPromoted }) ? "Promoted Take" : "No promoted Take")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .padding(10)
+                                .frame(width: max(150, CGFloat(shot.frameCount) * 0.8), height: 92, alignment: .leading)
+                                .background(selection == .shot(shot.id) ? Color.accentColor.opacity(0.2) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Divider().frame(width: max(900, CGFloat(project.shots.reduce(0) { $0 + $1.frameCount }) * 0.8))
+                    HStack(spacing: 3) {
+                        ForEach(project.shots) { shot in
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(shot.audioClips.isEmpty ? Color.secondary.opacity(0.12) : Color.green.opacity(0.35))
+                                .frame(width: max(150, CGFloat(shot.frameCount) * 0.8), height: 48)
+                                .overlay(alignment: .leading) { Label(shot.audioClips.isEmpty ? "No audio" : "Audio", systemImage: "waveform").font(.caption).padding(8) }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            HStack {
+                Text("Select a shot to inspect its promoted Take.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Selected Take", systemImage: "play.rectangle", action: openTake)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedTakeID == nil)
+            }
+            .padding(12)
+            .background(.bar)
+        }
+    }
+
+    private var totalDuration: Double { Double(project.shots.reduce(0) { $0 + $1.frameCount }) / project.frameRate.value }
+}
+
+private struct DeliverWorkspace: View {
+    let project: RSSProject
+    let isBusy: Bool
+    let check: () -> Void
+    let exportMovie: () -> Void
+    let exportSubtitles: () -> Void
+
+    var body: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 16) {
+                deliverCard("Export Check", icon: "checklist") {
+                    readiness("Shots prepared", ready: !project.shots.isEmpty)
+                    readiness("Promoted Takes", ready: project.shots.allSatisfy { $0.takes.contains(where: { $0.isPromoted }) })
+                    readiness("Audio", ready: project.shots.contains { !$0.audioClips.isEmpty })
+                    Button("Check Project", systemImage: "checkmark.seal", action: check)
+                }
+                deliverCard("Master Movie", icon: "film") {
+                    LabeledContent("Resolution", value: "\(project.canvas.width) × \(project.canvas.height)")
+                    LabeledContent("Frame Rate", value: "\(Int(project.frameRate.value)) fps")
+                    LabeledContent("Format", value: "QuickTime Movie")
+                    Button("Export Movie", systemImage: "square.and.arrow.up", action: exportMovie)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(isBusy)
+                }
+                deliverCard("Subtitles", icon: "captions.bubble") {
+                    Text("Export dialogue cues as an SRT subtitle file.").foregroundStyle(.secondary)
+                    LabeledContent("Dialogue cues", value: "\(project.shots.reduce(0) { $0 + $1.dialogueCues.count })")
+                    Button("Export SRT", systemImage: "captions.bubble", action: exportSubtitles)
+                        .controlSize(.large)
+                        .disabled(isBusy)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func readiness(_ title: String, ready: Bool) -> some View {
+        Label(title, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            .foregroundStyle(ready ? .green : .orange)
+    }
+
+    private func deliverCard<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: icon).font(.title3.weight(.semibold))
+            Divider()
+            content()
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
+    }
+}
+
 private struct StudioTaskProgressView: View {
     let task: StudioTaskProgress
 
@@ -746,8 +1112,6 @@ private struct LayerInspector: View {
                 .id("camera-\(playhead)")
             Divider()
             InteractionEditor(shot: $shot, frame: playhead)
-            Divider()
-            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead, issueFrames: shot.takes.first(where: { $0.id == selectedTakeID })?.qualityReport?.issueFrames ?? [])
             }
             if inspectorTab == .audio {
             AudioClipEditor(shot: $shot)
