@@ -503,10 +503,11 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var constraints: [InteractionConstraint]
     public var audioClips: [AudioClip]
     public var dialogueCues: [DialogueCue]
+    public var motionPrompt: String
     public var takes: [Take]
     public var preferredRendererID: String?
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", takes: [Take] = [], preferredRendererID: String? = nil) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -517,11 +518,12 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.constraints = constraints
         self.audioClips = audioClips
         self.dialogueCues = dialogueCues
+        self.motionPrompt = motionPrompt
         self.takes = takes
         self.preferredRendererID = preferredRendererID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, takes, preferredRendererID }
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, takes, preferredRendererID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -534,6 +536,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         constraints = try values.decodeIfPresent([InteractionConstraint].self, forKey: .constraints) ?? []
         audioClips = try values.decodeIfPresent([AudioClip].self, forKey: .audioClips) ?? []
         dialogueCues = try values.decodeIfPresent([DialogueCue].self, forKey: .dialogueCues) ?? []
+        motionPrompt = try values.decodeIfPresent(String.self, forKey: .motionPrompt) ?? ""
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
     }
@@ -581,6 +584,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             constraints: copiedConstraints,
             audioClips: copiedAudio,
             dialogueCues: copiedDialogue,
+            motionPrompt: motionPrompt,
             preferredRendererID: preferredRendererID
         )
     }

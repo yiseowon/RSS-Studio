@@ -25,6 +25,7 @@ private struct BackendSettingsView: View {
     private let runtime = SAM21Runtime.resolve(developmentRoot: developmentRoot)
     private let depthRuntime = DepthAnythingRuntime.resolve(developmentRoot: developmentRoot)
     private let qwenRuntime = QwenImageEditRuntime.resolve(developmentRoot: developmentRoot)
+    private let ltxRuntime = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
 
     var body: some View {
         Form {
@@ -51,6 +52,11 @@ private struct BackendSettingsView: View {
                     .foregroundStyle(qwenRuntime.isReady ? .green : .orange)
             }
             LabeledContent("Variant", value: "4-bit · local · low-memory")
+            Divider()
+            LabeledContent("LTX 2.5 MLX") {
+                Label(ltxRuntime.isReady ? "Ready" : "Downloading model", systemImage: ltxRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .foregroundStyle(ltxRuntime.isReady ? .green : .orange)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 620, height: 360)
@@ -237,6 +243,8 @@ private struct EditorView: View {
                 let router = RenderRouter()
                 await router.register(MetalCompositorRenderer())
                 await router.register(ManifestRenderer())
+                let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
+                if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
                 let pluginRoot = try renderDirectory(projectID: requestProject.id, shotID: shotID)
                     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                     .appending(path: "Renderers", directoryHint: .isDirectory)
@@ -379,6 +387,9 @@ private struct LayerInspector: View {
             }
             .pickerStyle(.menu)
             .padding(8)
+            TextField("Motion prompt for video generation", text: $shot.motionPrompt)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 8)
             List(selection: $selectedLayerID) {
                 Section("Layers") {
                     ForEach($shot.layers) { $layer in
@@ -1011,9 +1022,11 @@ private struct RendererChoice: Identifiable {
 
     static let metal = RendererChoice(id: "local.metal-compositor", name: "Metal Layer Compositor")
     static let manifest = RendererChoice(id: "local.manifest", name: "Manifest Preview")
+    static let ltx = RendererChoice(id: "local.ltx-2.5-mlx", name: "LTX 2.5 MLX")
 
     static func installed() -> [RendererChoice] {
         var choices = [metal, manifest]
+        if LTXVideoRuntime.resolve(developmentRoot: developmentRoot).isReady { choices.append(ltx) }
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return choices }
         let directory = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
         if let plugins = try? RendererPluginManifest.load(from: directory) {

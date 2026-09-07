@@ -1,0 +1,93 @@
+import Foundation
+
+public enum LTXRenderError: LocalizedError {
+    case missingSource
+    case emptyPrompt
+    case processFailed(Int32, String)
+    case missingOutput
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingSource: "LTX requires a visible source image layer."
+        case .emptyPrompt: "Enter a motion prompt for the shot."
+        case .processFailed(let status, let message): "LTX exited with status \(status): \(message)"
+        case .missingOutput: "LTX did not produce a video."
+        }
+    }
+}
+
+public struct LTXVideoRuntime: Equatable, Sendable {
+    public var executableURL: URL
+    public var modelURL: URL
+    public var ffmpegURL: URL
+
+    public var isReady: Bool {
+        FileManager.default.isExecutableFile(atPath: executableURL.path)
+            && FileManager.default.isExecutableFile(atPath: ffmpegURL.path)
+            && FileManager.default.fileExists(atPath: modelURL.appending(path: "transformer-distilled.safetensors").path)
+            && FileManager.default.fileExists(atPath: modelURL.appending(path: "text_encoder.safetensors").path)
+    }
+
+    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
+        let installed = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "RSS Studio/Backends/LTX25MLX")
+        let executable = developmentRoot?.appending(path: "work/ltx-venv/bin/ltx-2-mlx") ?? installed.appending(path: ".venv/bin/ltx-2-mlx")
+        let model = developmentRoot?.appending(path: "work/models/ltx-2.5-q4") ?? installed.appending(path: "model")
+        return Self(
+            executableURL: environment["RSS_LTX_EXECUTABLE"].map { URL(filePath: $0) } ?? executable,
+            modelURL: environment["RSS_LTX_MODEL"].map { URL(filePath: $0) } ?? model,
+            ffmpegURL: environment["RSS_FFMPEG"].map { URL(filePath: $0) } ?? URL(filePath: "/opt/homebrew/bin/ffmpeg")
+        )
+    }
+}
+
+public struct LTXVideoRenderer: ShotRenderer {
+    public let id = "local.ltx-2.5-mlx"
+    public let displayName = "LTX 2.5 MLX"
+    public let capabilities: Set<RendererCapability> = [.videoGeneration]
+    public var runtime: LTXVideoRuntime
+
+    public init(runtime: LTXVideoRuntime) { self.runtime = runtime }
+
+    public func canRender(_ request: RenderRequest) async -> Bool {
+        guard runtime.isReady, let shot = request.project.shots.first(where: { $0.id == request.shotID }) else { return false }
+        return !shot.motionPrompt.isEmpty && shot.layers.contains { $0.isVisible && $0.source.flatMap(request.data(for:)) != nil }
+    }
+
+    public func render(_ request: RenderRequest) async throws -> RenderResult {
+        try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) { try run(request) }.value
+    }
+
+    private func run(_ request: RenderRequest) throws -> RenderResult {
+        let clock = ContinuousClock()
+        let started = clock.now
+        guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else { throw RenderError.shotNotFound(request.shotID) }
+        guard !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LTXRenderError.emptyPrompt }
+        guard let source = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source, let data = request.data(for: source) else { throw LTXRenderError.missingSource }
+        let job = request.outputDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+        let input = job.appending(path: "first-frame.png")
+        let raw = job.appending(path: "generated.mp4")
+        let output = job.appending(path: "take.mov")
+        try data.write(to: input)
+        let targetFrames = shot.frameCount
+        let generatedFrames = Int(ceil(Double(max(targetFrames - 1, 0)) / 8)) * 8 + 1
+        let preview = request.quality == .preview
+        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 288) : (768, 432)) : (preview ? (288, 512) : (432, 768))
+        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--image", input.path, "--prompt", shot.motionPrompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "0", "--low-ram", "--quiet", "--output", raw.path])
+        let duration = Double(targetFrames) / request.project.frameRate.value
+        try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-c:a", "aac", output.path])
+        guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
+        return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+
+    private func execute(_ executable: URL, _ arguments: [String]) throws {
+        let process = Process()
+        let errors = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardError = errors
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw LTXRenderError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)) }
+    }
+}

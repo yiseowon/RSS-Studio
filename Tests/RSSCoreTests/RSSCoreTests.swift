@@ -504,6 +504,32 @@ import Testing
     #expect(restored.assets["identity.png"] == Data("identity".utf8))
 }
 
+@Test func ltxRendererRunsImageToVideoContract() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let model = root.appending(path: "model")
+    try FileManager.default.createDirectory(at: model, withIntermediateDirectories: true)
+    try Data().write(to: model.appending(path: "transformer-distilled.safetensors"))
+    try Data().write(to: model.appending(path: "text_encoder.safetensors"))
+    func executable(_ name: String, _ script: String) throws -> URL {
+        let url = root.appending(path: name)
+        try Data(script.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+    let ltx = try executable("ltx", "#!/bin/sh\nfor last; do :; done\nprintf raw > \"$last\"\n")
+    let ffmpeg = try executable("ffmpeg", "#!/bin/sh\nfor last; do :; done\nprintf movie > \"$last\"\n")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = AssetReference(name: "Frame", relativePath: "Assets/frame.png")
+    var shot = Shot(name: "I2V", layers: [Layer(name: "Frame", kind: .character, source: source)])
+    shot.motionPrompt = "blink gently"
+    let request = RenderRequest(project: RSSProject(name: "LTX", shots: [shot]), shotID: shot.id, quality: .preview, outputDirectory: root.appending(path: "output"), assets: ["frame.png": Data("image".utf8)])
+    let renderer = LTXVideoRenderer(runtime: LTXVideoRuntime(executableURL: ltx, modelURL: model, ffmpegURL: ffmpeg))
+
+    #expect(await renderer.canRender(request))
+    let result = try await renderer.render(request)
+    #expect(FileManager.default.fileExists(atPath: result.outputURL.path))
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)
