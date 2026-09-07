@@ -1,4 +1,6 @@
 import Foundation
+import CoreGraphics
+import ImageIO
 
 public enum LTXRenderError: LocalizedError {
     case missingSource
@@ -78,16 +80,36 @@ public struct LTXVideoRenderer: ShotRenderer {
         let input = job.appending(path: "first-frame.png")
         let raw = job.appending(path: "generated.mp4")
         let output = job.appending(path: "take.mov")
-        try data.write(to: input)
         let targetFrames = shot.frameCount
         let generatedFrames = Int(ceil(Double(max(targetFrames - 1, 0)) / 8)) * 8 + 1
         let preview = request.quality == .preview
-        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 288) : (768, 432)) : (preview ? (288, 512) : (432, 768))
+        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 256) : (768, 384)) : (preview ? (256, 512) : (384, 768))
+        try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
         try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--image", input.path, "--prompt", shot.motionPrompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "0", "--low-ram", "--quiet", "--output", raw.path])
         let duration = Double(targetFrames) / request.project.frameRate.value
         try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-c:a", "aac", output.path])
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
         return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+
+    static func writeFittedPNG(_ data: Data, to output: URL, width: Int, height: Int) throws {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw LTXRenderError.missingSource
+        }
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let scale = min(Double(width) / Double(image.width), Double(height) / Double(image.height)) * 0.9
+        let fitted = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (Double(width) - fitted.width) / 2, y: (Double(height) - fitted.height) / 2, width: fitted.width, height: fitted.height))
+        guard let rendered = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(output as CFURL, "public.png" as CFString, 1, nil) else {
+            throw LTXRenderError.missingOutput
+        }
+        CGImageDestinationAddImage(destination, rendered, nil)
+        guard CGImageDestinationFinalize(destination) else { throw LTXRenderError.missingOutput }
     }
 
     private func execute(_ executable: URL, _ arguments: [String]) throws {

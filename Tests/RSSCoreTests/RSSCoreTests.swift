@@ -524,12 +524,18 @@ import Testing
     let source = AssetReference(name: "Frame", relativePath: "Assets/frame.png")
     var shot = Shot(name: "I2V", layers: [Layer(name: "Frame", kind: .character, source: source)])
     shot.motionPrompt = "blink gently"
-    let request = RenderRequest(project: RSSProject(name: "LTX", shots: [shot]), shotID: shot.id, quality: .preview, outputDirectory: root.appending(path: "output"), assets: ["frame.png": Data("image".utf8)])
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 10, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    bitmap.setColor(.red, atX: 5, y: 15)
+    let imageData = bitmap.representation(using: .png, properties: [:])!
+    let request = RenderRequest(project: RSSProject(name: "LTX", shots: [shot]), shotID: shot.id, quality: .preview, outputDirectory: root.appending(path: "output"), assets: ["frame.png": imageData])
     let renderer = LTXVideoRenderer(runtime: LTXVideoRuntime(executableURL: ltx, modelURL: model, ffmpegURL: ffmpeg, gemmaCacheURL: gemma))
 
     #expect(await renderer.canRender(request))
     let result = try await renderer.render(request)
     #expect(FileManager.default.fileExists(atPath: result.outputURL.path))
+    let fitted = NSBitmapImageRep(data: try Data(contentsOf: result.outputURL.deletingLastPathComponent().appending(path: "first-frame.png")))
+    #expect(fitted?.pixelsWide == 512)
+    #expect(fitted?.pixelsHigh == 256)
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
