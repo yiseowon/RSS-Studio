@@ -383,8 +383,6 @@ private struct LayerInspector: View {
     @Binding var viewerMode: ViewerMode
     let frameRate: FrameRate
     let characters: [CharacterBible]
-    @State private var isImporting = false
-    @State private var isImportingAudio = false
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
@@ -405,7 +403,7 @@ private struct LayerInspector: View {
                         Text("1. Import an image  2. Choose a renderer  3. Render Preview  4. Review the Take")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Button("Import First Image", systemImage: "photo.badge.plus") { isImporting = true }
+                        Button("Import First Image", systemImage: "photo.badge.plus") { importImage() }
                             .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -437,8 +435,8 @@ private struct LayerInspector: View {
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 8)
             HStack {
-                Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
-                Button("Import Audio", systemImage: "waveform.badge.plus") { isImportingAudio = true }
+                Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
+                Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
                 Button("Add Empty Layer", systemImage: "square.3.layers.3d") { addLayer() }
             }
             .padding(8)
@@ -578,44 +576,46 @@ private struct LayerInspector: View {
         }
         .navigationTitle("Shot")
         .toolbar {
-            Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
-            Button("Import Audio", systemImage: "waveform.badge.plus") { isImportingAudio = true }
+            Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
+            Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
             Button("Add Layer", systemImage: "square.3.layers.3d") { addLayer() }
         }
-        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.image]) { result in
-            do {
-                let url = try result.get()
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
-                assets[storedName] = try Data(contentsOf: url)
-                let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
-                let layer = Layer(name: reference.name, kind: .character, source: reference, lockPolicy: .identity)
-                shot.layers.insert(layer, at: 0)
-                selectedLayerID = layer.id
-            } catch {
-                importError = error.localizedDescription
-            }
-        }
-        .fileImporter(isPresented: $isImportingAudio, allowedContentTypes: [.audio]) { result in
-            do {
-                let url = try result.get()
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
-                assets[storedName] = try Data(contentsOf: url)
-                let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
-                shot.audioClips.append(AudioClip(name: reference.name, source: reference, startFrame: playhead, frameCount: shot.frameCount - playhead))
-            } catch {
-                importError = error.localizedDescription
-            }
-        }
-        .alert("Couldn’t Import Image", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+        .alert("Couldn’t Import File", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
             Button("OK") { importError = nil }
         } message: {
             Text(importError ?? "Unknown error")
         }
         .task { rendererChoices = RendererChoice.installed() }
+    }
+
+    private func importImage() {
+        guard let url = chooseFile(ofType: .image) else { return }
+        do {
+            let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+            assets[storedName] = try Data(contentsOf: url)
+            let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
+            let layer = Layer(name: reference.name, kind: .character, source: reference, lockPolicy: .identity)
+            shot.layers.insert(layer, at: 0)
+            selectedLayerID = layer.id
+        } catch { importError = error.localizedDescription }
+    }
+
+    private func importAudio() {
+        guard let url = chooseFile(ofType: .audio) else { return }
+        do {
+            let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+            assets[storedName] = try Data(contentsOf: url)
+            let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
+            shot.audioClips.append(AudioClip(name: reference.name, source: reference, startFrame: playhead, frameCount: shot.frameCount - playhead))
+        } catch { importError = error.localizedDescription }
+    }
+
+    private func chooseFile(ofType type: UTType) -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [type]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private func segment(layerID: UUID) {
