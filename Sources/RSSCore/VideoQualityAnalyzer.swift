@@ -9,14 +9,16 @@ public struct VideoQualityReport: Codable, Hashable, Sendable {
     public var brightnessJumpCount: Int
     public var compositionDrift: Double?
     public var subjectDrift: Double?
+    public var issueFrames: [Int]?
 
-    public init(sampledFrames: Int, averageFrameChange: Double, stillFrameRatio: Double, brightnessJumpCount: Int, compositionDrift: Double? = nil, subjectDrift: Double? = nil) {
+    public init(sampledFrames: Int, averageFrameChange: Double, stillFrameRatio: Double, brightnessJumpCount: Int, compositionDrift: Double? = nil, subjectDrift: Double? = nil, issueFrames: [Int]? = nil) {
         self.sampledFrames = sampledFrames
         self.averageFrameChange = averageFrameChange
         self.stillFrameRatio = stillFrameRatio
         self.brightnessJumpCount = brightnessJumpCount
         self.compositionDrift = compositionDrift
         self.subjectDrift = subjectDrift
+        self.issueFrames = issueFrames
     }
 
     public var hasVisibleMotion: Bool { sampledFrames > 1 && averageFrameChange >= 0.006 && stillFrameRatio < 0.9 }
@@ -73,30 +75,38 @@ public struct VideoQualityAnalyzer: Sendable {
             let interval = max(Int(duration * Double(nominalRate)) / max(maximumSamples, 2), 1)
             var frameIndex = 0
             var samples: [[Double]] = []
+            var sampleFrames: [Int] = []
             while let sample = output.copyNextSampleBuffer() {
                 if frameIndex % interval == 0, let buffer = CMSampleBufferGetImageBuffer(sample) {
                     samples.append(Self.luminanceGrid(buffer))
+                    sampleFrames.append(frameIndex)
                     if samples.count >= maximumSamples { break }
                 }
                 frameIndex += 1
             }
             guard samples.count > 1 else { throw VideoQualityAnalyzerError.unreadableVideo }
-            return Self.analyze(luminanceSamples: samples)
+            return Self.analyze(luminanceSamples: samples, frameIndices: sampleFrames)
         }.value
     }
 
-    public static func analyze(luminanceSamples: [[Double]]) -> VideoQualityReport {
+    public static func analyze(luminanceSamples: [[Double]], frameIndices: [Int]? = nil) -> VideoQualityReport {
         guard luminanceSamples.count > 1 else { return .init(sampledFrames: luminanceSamples.count, averageFrameChange: 0, stillFrameRatio: 1, brightnessJumpCount: 0) }
         var changes: [Double] = []
         var jumps = 0
-        for (first, second) in zip(luminanceSamples, luminanceSamples.dropFirst()) {
+        var issues: [Int] = []
+        for (offset, pair) in zip(luminanceSamples, luminanceSamples.dropFirst()).enumerated() {
+            let (first, second) = pair
             let count = min(first.count, second.count)
             guard count > 0 else { continue }
             let change = zip(first.prefix(count), second.prefix(count)).reduce(0) { $0 + abs($1.0 - $1.1) } / Double(count)
             changes.append(change)
             let firstMean = first.prefix(count).reduce(0, +) / Double(count)
             let secondMean = second.prefix(count).reduce(0, +) / Double(count)
-            if abs(firstMean - secondMean) > 0.12 { jumps += 1 }
+            let brightnessChange = abs(firstMean - secondMean)
+            if brightnessChange > 0.12 { jumps += 1 }
+            if brightnessChange > 0.12 || change > 0.25 {
+                issues.append(frameIndices?.indices.contains(offset + 1) == true ? frameIndices![offset + 1] : offset + 1)
+            }
         }
         let average = changes.isEmpty ? 0 : changes.reduce(0, +) / Double(changes.count)
         let still = changes.isEmpty ? 1 : Double(changes.filter { $0 < 0.006 }.count) / Double(changes.count)
@@ -106,7 +116,7 @@ public struct VideoQualityAnalyzer: Sendable {
         let count = min(first.count, last.count)
         let start = count / 4, end = count * 3 / 4
         let subject = start < end ? meanDifference(Array(first[start..<end]), Array(last[start..<end])) : 0
-        return .init(sampledFrames: luminanceSamples.count, averageFrameChange: average, stillFrameRatio: still, brightnessJumpCount: jumps, compositionDrift: composition, subjectDrift: subject)
+        return .init(sampledFrames: luminanceSamples.count, averageFrameChange: average, stillFrameRatio: still, brightnessJumpCount: jumps, compositionDrift: composition, subjectDrift: subject, issueFrames: issues)
     }
 
     private static func meanDifference(_ first: [Double], _ second: [Double]) -> Double {

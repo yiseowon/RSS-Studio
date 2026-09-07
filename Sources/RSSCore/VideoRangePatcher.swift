@@ -16,6 +16,18 @@ public struct FrameRange: Codable, Hashable, Sendable {
     public var frameCount: Int { end - start + 1 }
 }
 
+public struct PatchContinuityReport: Codable, Hashable, Sendable {
+    public var entryChange: Double?
+    public var exitChange: Double?
+
+    public init(entryChange: Double?, exitChange: Double?) {
+        self.entryChange = entryChange
+        self.exitChange = exitChange
+    }
+
+    public var hasVisibleSeam: Bool { [entryChange, exitChange].compactMap { $0 }.contains { $0 > 0.08 } }
+}
+
 public enum VideoRangePatchError: LocalizedError {
     case missingVideoTrack
     case invalidRange
@@ -93,5 +105,48 @@ public struct VideoRangePatcher: Sendable {
             throw VideoRangePatchError.cannotCreateExporter
         }
         try await exporter.export(to: outputURL, as: .mov)
+    }
+
+    public func continuity(in videoURL: URL, around range: FrameRange, frameRate: FrameRate, totalFrames: Int) async throws -> PatchContinuityReport {
+        let asset = AVURLAsset(url: videoURL)
+        guard !(try await asset.loadTracks(withMediaType: .video)).isEmpty else { throw VideoRangePatchError.missingVideoTrack }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+
+        func difference(_ firstFrame: Int, _ secondFrame: Int) async throws -> Double {
+            let firstTime = CMTime(seconds: Double(firstFrame) / frameRate.value, preferredTimescale: 60_000)
+            let secondTime = CMTime(seconds: Double(secondFrame) / frameRate.value, preferredTimescale: 60_000)
+            let first = try await generator.image(at: firstTime).image
+            let second = try await generator.image(at: secondTime).image
+            return Self.imageDifference(first, second)
+        }
+
+        let entry = range.start > 0 ? try await difference(range.start - 1, range.start) : nil
+        let exit = range.end + 1 < totalFrames ? try await difference(range.end, range.end + 1) : nil
+        return PatchContinuityReport(entryChange: entry, exitChange: exit)
+    }
+
+    private static func imageDifference(_ first: CGImage, _ second: CGImage) -> Double {
+        func grid(_ image: CGImage) -> [Double] {
+            let width = 32, height = 18
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            guard let context = CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            var result: [Double] = []
+            result.reserveCapacity(width * height)
+            for index in stride(from: 0, to: bytes.count, by: 4) {
+                let red = Double(bytes[index])
+                let green = Double(bytes[index + 1])
+                let blue = Double(bytes[index + 2])
+                result.append((0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255)
+            }
+            return result
+        }
+        let firstGrid = grid(first), secondGrid = grid(second)
+        guard !firstGrid.isEmpty, firstGrid.count == secondGrid.count else { return 0 }
+        return zip(firstGrid, secondGrid).reduce(0) { sum, pair in sum + abs(pair.0 - pair.1) } / Double(firstGrid.count)
     }
 }

@@ -536,6 +536,8 @@ private struct LayerInspector: View {
     @State private var editSeed = 0
     @State private var editReferencePath: String?
     @State private var inspectorTab = InspectorTab.layers
+    @State private var retakeStartFrame = 0
+    @State private var retakeEndFrame = 47
 
     var body: some View {
         ScrollView {
@@ -739,7 +741,7 @@ private struct LayerInspector: View {
             Divider()
             InteractionEditor(shot: $shot, frame: playhead)
             Divider()
-            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
+            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead, issueFrames: shot.takes.first(where: { $0.id == selectedTakeID })?.qualityReport?.issueFrames ?? [])
             }
             if inspectorTab == .audio {
             AudioClipEditor(shot: $shot)
@@ -755,6 +757,17 @@ private struct LayerInspector: View {
                             ForEach(TakeQualityStandard.allCases, id: \.self) { standard in
                                 Text(standard.displayName).tag(standard)
                             }
+                        }
+                        HStack {
+                            Text("Partial Retake").font(.caption.weight(.semibold))
+                            Stepper("From F\(retakeStartFrame + 1)", value: $retakeStartFrame, in: 0...max(shot.frameCount - 1, 0))
+                                .onChange(of: retakeStartFrame) { retakeEndFrame = max(retakeEndFrame, retakeStartFrame) }
+                            Stepper("To F\(min(retakeEndFrame, shot.frameCount - 1) + 1)", value: $retakeEndFrame, in: retakeStartFrame...max(shot.frameCount - 1, retakeStartFrame))
+                            Button("Use Playhead") {
+                                retakeStartFrame = playhead
+                                retakeEndFrame = min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1)
+                            }
+                            .controlSize(.small)
                         }
                         VStack(alignment: .leading, spacing: 5) {
                             readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
@@ -798,7 +811,7 @@ private struct LayerInspector: View {
                             retake: { retake(from: index) },
                             retry: { retake(from: index) },
                             improve: { retake(from: index, applyingFixes: true) },
-                            patch: { retakeRange(from: index) },
+                            patch: { retakeRange(from: index, range: FrameRange(start: min(retakeStartFrame, shot.frameCount - 1), end: min(max(retakeEndFrame, retakeStartFrame), shot.frameCount - 1))) },
                             analyze: { analyzeTake(at: index) },
                             delete: { deleteTake(at: index) },
                             isRetaking: isRetaking,
@@ -1171,13 +1184,12 @@ private struct LayerInspector: View {
         }
     }
 
-    private func retakeRange(from index: Int) {
+    private func retakeRange(from index: Int, range: FrameRange) {
         guard shot.takes.indices.contains(index),
               let originalPath = shot.takes[index].outputRelativePath,
               isPlayableMovie(originalPath),
               let fullPlan = shot.takes[index].renderPlan else { return }
         let parent = shot.takes[index]
-        let range = FrameRange(start: playhead, end: min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1))
         let number = (shot.takes.map(\.number).max() ?? 0) + 1
         let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: fullPlan, parentTakeID: parent.id, patchedRange: range)
         shot.takes.append(take)
@@ -1228,10 +1240,12 @@ private struct LayerInspector: View {
                 let patchedURL = output.appending(path: "partial-take-\(take.id).mov")
                 try await patcher.replacing(range, in: URL(filePath: originalPath), with: segment.outputURL, frameRate: frameRate, outputURL: patchedURL)
                 let report = try? await VideoQualityAnalyzer().analyze(patchedURL)
+                let continuity = try? await patcher.continuity(in: patchedURL, around: range, frameRate: frameRate, totalFrames: shot.frameCount)
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[current].status = .completed
                     shot.takes[current].outputRelativePath = patchedURL.path
                     shot.takes[current].qualityReport = report
+                    shot.takes[current].patchContinuity = continuity
                 }
             } catch {
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -1602,7 +1616,7 @@ private struct TakeRow: View {
                             .disabled(take.isPromoted)
                         Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
                             .disabled(take.renderPlan == nil || isRetaking)
-                        Button("Retake 2s from Playhead", systemImage: "timeline.selection", action: patch)
+                        Button("Retake Selected Range", systemImage: "timeline.selection", action: patch)
                             .disabled(take.renderPlan == nil || isRetaking)
                         Button("Analyze Motion", systemImage: "waveform.path.ecg", action: analyze)
                     }
@@ -1653,6 +1667,10 @@ private struct TakeRow: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isRetaking)
                 }
+                if let count = report.issueFrames?.count, count > 0 {
+                    Label("\(count) timeline issue markers", systemImage: "exclamationmark.diamond.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
             if take.parentTakeID != nil {
                 Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
@@ -1661,6 +1679,11 @@ private struct TakeRow: View {
             if let range = take.patchedRange {
                 Label("Replaced F\(range.start + 1)–F\(range.end + 1)", systemImage: "timeline.selection")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if let continuity = take.patchContinuity {
+                Label(continuity.hasVisibleSeam ? "Edit boundary may jump" : "Edit boundaries stable", systemImage: continuity.hasVisibleSeam ? "waveform.path.badge.exclamationmark" : "checkmark.seal.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(continuity.hasVisibleSeam ? .orange : .green)
             }
         }
         .padding(12)
@@ -2071,6 +2094,7 @@ private struct TimelineView: View {
     @Binding var shot: Shot
     let selectedLayerID: UUID?
     @Binding var playhead: Int
+    let issueFrames: [Int]
     @State private var exposureLength = 2
 
     var body: some View {
@@ -2090,7 +2114,8 @@ private struct TimelineView: View {
                                 Image(systemName: "diamond.fill").font(.system(size: 6)).foregroundStyle(.white)
                             }
                             VStack {
-                                if dialogueStarts.contains(frame) { Circle().fill(.cyan).frame(width: 5, height: 5) }
+                                if issueFrames.contains(frame) { Capsule().fill(.red).frame(width: 6, height: 3) }
+                                else if dialogueStarts.contains(frame) { Circle().fill(.cyan).frame(width: 5, height: 5) }
                                 Spacer()
                                 if visemeFrames.contains(frame) { Circle().fill(.pink).frame(width: 5, height: 5) }
                             }

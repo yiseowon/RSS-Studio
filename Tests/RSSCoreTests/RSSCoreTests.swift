@@ -20,6 +20,7 @@ import Testing
         Array(repeating: 0.1, count: 16), Array(repeating: 0.9, count: 16)
     ])
     #expect(flicker.hasFlickerRisk)
+    #expect(flicker.issueFrames == [1, 2, 3])
     let borderline = VideoQualityAnalyzer.analyze(luminanceSamples: [
         Array(repeating: 0.4, count: 16), Array(repeating: 0.408, count: 16),
         Array(repeating: 0.4, count: 16), Array(repeating: 0.408, count: 16)
@@ -49,8 +50,10 @@ import Testing
     var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(subject)) as? [String: Any])
     legacy.removeValue(forKey: "compositionDrift")
     legacy.removeValue(forKey: "subjectDrift")
+    legacy.removeValue(forKey: "issueFrames")
     let migrated = try JSONDecoder.rss.decode(VideoQualityReport.self, from: JSONSerialization.data(withJSONObject: legacy))
     #expect(migrated.compositionDrift == nil)
+    #expect(migrated.issueFrames == nil)
 }
 
 @Test func projectRoundTripPreservesProductionData() throws {
@@ -151,9 +154,10 @@ import Testing
 }
 
 @Test func takePersistsPartialRetakeRange() throws {
-    let take = Take(number: 2, rendererID: "local.ltx-2.5-mlx", parentTakeID: UUID(), patchedRange: FrameRange(start: 24, end: 71))
+    let take = Take(number: 2, rendererID: "local.ltx-2.5-mlx", parentTakeID: UUID(), patchedRange: FrameRange(start: 24, end: 71), patchContinuity: PatchContinuityReport(entryChange: 0.02, exitChange: 0.03))
     let decoded = try JSONDecoder.rss.decode(Take.self, from: JSONEncoder.rss.encode(take))
     #expect(decoded.patchedRange == FrameRange(start: 24, end: 71))
+    #expect(decoded.patchContinuity?.hasVisibleSeam == false)
 }
 
 @Test func frozenRenderPlanReconstructsEquivalentRetakeRequest() throws {
@@ -248,6 +252,8 @@ import Testing
     try await VideoRangePatcher().replacing(FrameRange(start: 1, end: 1), in: result.outputURL, with: replacement.outputURL, frameRate: FrameRate(1), outputURL: patched)
     let patchedDuration = try await AVURLAsset(url: patched).load(.duration)
     #expect(abs(patchedDuration.seconds - 2) < 0.05)
+    let continuity = try await VideoRangePatcher().continuity(in: patched, around: FrameRange(start: 1, end: 1), frameRate: FrameRate(1), totalFrames: 2)
+    #expect(continuity.hasVisibleSeam)
 }
 
 @Test func metalCompositorMixesShotAudioIntoTake() async throws {
