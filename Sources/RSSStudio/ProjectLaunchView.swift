@@ -275,9 +275,7 @@ struct WorkspaceWindowFitter: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard !context.coordinator.fitted, let window = view.window, let screen = window.screen ?? NSScreen.main else { return }
         context.coordinator.fitted = true
-        var frame = screen.visibleFrame.insetBy(dx: 28, dy: 28)
-        frame.size.width = max(frame.width, 1100)
-        frame.size.height = max(frame.height, 720)
+        let frame = screen.visibleFrame
         window.setFrame(frame, display: true, animate: true)
     }
 }

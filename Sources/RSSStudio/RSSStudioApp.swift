@@ -14,6 +14,13 @@ private enum CanvasTool: String, CaseIterable { case foreground, background, bru
 private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "A/B" }
 private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", takes = "Takes" }
 
+private struct StudioTaskProgress: Equatable {
+    let title: String
+    let detail: String
+    let startedAt: Date
+    let expectedSeconds: TimeInterval
+}
+
 @main
 struct RSSStudioApp: App {
     var body: some Scene {
@@ -94,6 +101,7 @@ private struct EditorView: View {
     @State private var comparisonTakeID: UUID?
     @State private var projectCheckReport: String?
     @State private var showsProjectSettings = false
+    @State private var activeTask: StudioTaskProgress?
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -123,11 +131,13 @@ private struct EditorView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 300)
             .toolbar {
                 Button("Add Shot", systemImage: "plus", action: addShot)
+                    .help("Add a new shot")
                 Menu("Add Bible", systemImage: "plus.rectangle.on.folder") {
                     Button("Character", action: addCharacter)
                     Button("Location", action: addLocation)
                 }
                 Button("Project Settings", systemImage: "gearshape") { showsProjectSettings = true }
+                    .help("Project resolution, frame rate, and name")
             }
         } content: {
             content
@@ -140,10 +150,13 @@ private struct EditorView: View {
                 .frame(width: 210)
                 Button(isPlaying ? "Stop Timeline" : "Play Timeline", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
                     .disabled(selectedShotIndex == nil || viewerMode != .edit)
+                    .help(isPlaying ? "Stop timeline playback" : "Play the shot timeline")
                 Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
                     .disabled(selectedShotIndex == nil || isRendering)
+                    .help("Create a fast preview Take")
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
+                    .help("Create a high-quality final Take")
                 if isRendering {
                     Button("Cancel Render", systemImage: "xmark.circle", role: .destructive) { cancelRender() }
                 }
@@ -155,13 +168,10 @@ private struct EditorView: View {
                 }
                 .disabled(isRendering)
             }
-            .safeAreaInset(edge: .bottom) {
-                RenderStatusBar(status: renderStatus, isRendering: isRendering, startedAt: renderStartedAt)
-            }
         } detail: {
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters)
+                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters)
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
@@ -169,6 +179,13 @@ private struct EditorView: View {
             .navigationSplitViewColumnWidth(min: 390, ideal: 470, max: 620)
         }
         .background(WorkspaceWindowFitter())
+        .overlay(alignment: .bottomLeading) {
+            if let activeTask {
+                StudioTaskProgressView(task: activeTask)
+                    .frame(width: 340)
+                    .padding(12)
+            }
+        }
         .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
         .onChange(of: selection) {
             isPlaying = false
@@ -323,6 +340,7 @@ private struct EditorView: View {
         isRendering = true
         renderStartedAt = .now
         renderStatus = "Rendering \(project.shots[shotIndex].name) take \(takeNumber)…"
+        activeTask = StudioTaskProgress(title: "Rendering \(project.shots[shotIndex].name)", detail: quality == .preview ? "Creating preview Take" : "Creating final Take", startedAt: .now, expectedSeconds: quality == .preview ? 600 : 1_200)
 
         renderTask = Task {
             do {
@@ -372,6 +390,7 @@ private struct EditorView: View {
             isRendering = false
             renderStartedAt = nil
             renderTask = nil
+            activeTask = nil
         }
     }
 
@@ -405,6 +424,7 @@ private struct EditorView: View {
     private func exportSequence() {
         isRendering = true
         renderStatus = "Exporting promoted takes…"
+        activeTask = StudioTaskProgress(title: "Exporting movie", detail: "Joining promoted Takes into the final sequence", startedAt: .now, expectedSeconds: 90)
         let snapshot = project
         Task {
             do {
@@ -417,6 +437,7 @@ private struct EditorView: View {
                 renderStatus = error.localizedDescription
             }
             isRendering = false
+            activeTask = nil
         }
     }
 
@@ -446,25 +467,37 @@ private struct EditorView: View {
     }
 }
 
-private struct RenderStatusBar: View {
-    let status: String
-    let isRendering: Bool
-    let startedAt: Date?
+private struct StudioTaskProgressView: View {
+    let task: StudioTaskProgress
 
     var body: some View {
-        HStack {
-            if isRendering { ProgressView().controlSize(.small) }
-            Text(status).font(.caption).foregroundStyle(.secondary)
-            if let startedAt, isRendering {
-                SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text("\(Int(context.date.timeIntervalSince(startedAt)))s")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(task.startedAt))
+            let progress = min(elapsed / max(task.expectedSeconds, 1), 0.95)
+            let remaining = max(0, Int(task.expectedSeconds - elapsed))
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label(task.title, systemImage: "gearshape.2.fill")
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                    Text("about \(Self.duration(remaining)) left")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
+                ProgressView(value: progress)
+                Text(task.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Spacer()
+            .padding(12)
+            .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.separator))
+            .shadow(radius: 8, y: 3)
         }
-        .padding(8)
-        .background(.bar)
+    }
+
+    private static func duration(_ seconds: Int) -> String {
+        seconds >= 60 ? "\(Int(ceil(Double(seconds) / 60))) min" : "\(seconds) sec"
     }
 }
 
@@ -476,6 +509,7 @@ private struct LayerInspector: View {
     @Binding var selectedTakeID: UUID?
     @Binding var comparisonTakeID: UUID?
     @Binding var viewerMode: ViewerMode
+    @Binding var taskProgress: StudioTaskProgress?
     let frameRate: FrameRate
     let canvas: RSSCore.Canvas
     let characters: [CharacterBible]
@@ -532,13 +566,6 @@ private struct LayerInspector: View {
             .padding(12)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal, 10)
-            Picker("Inspector", selection: $inspectorTab) {
-                ForEach(InspectorTab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(8)
             if inspectorTab == .motion {
             Picker("Renderer", selection: $shot.preferredRendererID) {
                 Text("Automatic").tag(String?.none)
@@ -723,12 +750,30 @@ private struct LayerInspector: View {
             }
             .padding(.bottom, 12)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                Picker("Inspector", selection: $inspectorTab) {
+                    ForEach(InspectorTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                Divider()
+            }
+            .background(.bar)
+        }
         .background(Color(nsColor: .underPageBackgroundColor))
         .navigationTitle("Shot")
         .toolbar {
             Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
+                .help("Import an image into the current Shot")
             Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
+                .help("Import dialogue, music, or sound")
             Button("Add Layer", systemImage: "square.3.layers.3d") { addLayer() }
+                .help("Add an empty production layer")
         }
         .alert("Couldn’t Import File", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
             Button("OK") { importError = nil }
@@ -775,6 +820,7 @@ private struct LayerInspector: View {
         let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let request = AssetProcessRequest(source: source, sourceData: sourceData, points: shot.layers[index].maskPoints, outputDirectory: output)
         isSegmenting = true
+        taskProgress = StudioTaskProgress(title: "Separating character", detail: "SAM is creating a layer mask", startedAt: .now, expectedSeconds: 45)
         Task {
             do {
                 let processor = try SAM21Runtime.resolve(developmentRoot: developmentRoot).processor()
@@ -790,6 +836,7 @@ private struct LayerInspector: View {
                 importError = error.localizedDescription
             }
             isSegmenting = false
+            taskProgress = nil
         }
     }
 
@@ -807,6 +854,7 @@ private struct LayerInspector: View {
             : "Use image 2 as the exact character identity reference. \(composition) \(editPrompt)"
         let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
+        taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)
         Task {
             do {
                 let result = try await QwenImageEditRuntime.resolve(developmentRoot: developmentRoot).processor().edit(request)
@@ -824,6 +872,7 @@ private struct LayerInspector: View {
                 importError = error.localizedDescription
             }
             isAIEditing = false
+            taskProgress = nil
         }
     }
 
@@ -874,6 +923,7 @@ private struct LayerInspector: View {
         let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let request = DepthProcessRequest(source: source, sourceData: sourceData, outputDirectory: output)
         isProcessingDepth = true
+        taskProgress = StudioTaskProgress(title: "Analyzing depth", detail: "Depth Anything is building the depth map", startedAt: .now, expectedSeconds: 30)
         Task {
             do {
                 let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
@@ -884,6 +934,7 @@ private struct LayerInspector: View {
                 importError = error.localizedDescription
             }
             isProcessingDepth = false
+            taskProgress = nil
         }
     }
 
@@ -915,6 +966,7 @@ private struct LayerInspector: View {
         let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: plan, parentTakeID: parent.id)
         shot.takes.append(take)
         isRetaking = true
+        taskProgress = StudioTaskProgress(title: "Rendering Take \(number)", detail: "Recreating the saved render plan", startedAt: .now, expectedSeconds: 600)
         Task {
             do {
                 let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -943,6 +995,7 @@ private struct LayerInspector: View {
                 }
             }
             isRetaking = false
+            taskProgress = nil
         }
     }
 
