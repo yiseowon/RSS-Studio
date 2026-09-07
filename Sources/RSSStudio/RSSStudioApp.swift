@@ -11,7 +11,7 @@ private enum SidebarSelection: Hashable {
 }
 
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
-private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result" }
+private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "A/B" }
 private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", takes = "Takes" }
 
 @main
@@ -85,6 +85,7 @@ private struct EditorView: View {
     @State private var isPlaying = false
     @State private var viewerMode = ViewerMode.edit
     @State private var selectedTakeID: UUID?
+    @State private var comparisonTakeID: UUID?
     @State private var projectCheckReport: String?
 
     private var selectedShotIndex: Int? {
@@ -142,9 +143,9 @@ private struct EditorView: View {
                     ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 150)
+                .frame(width: 210)
                 Button(isPlaying ? "Stop Timeline" : "Play Timeline", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
-                    .disabled(selectedShotIndex == nil || viewerMode == .result)
+                    .disabled(selectedShotIndex == nil || viewerMode != .edit)
                 Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
@@ -165,7 +166,7 @@ private struct EditorView: View {
             }
         } detail: {
             if let index = selectedShotIndex {
-                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
+                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
             } else {
                 ContentUnavailableView("Select a shot", systemImage: "film")
             }
@@ -175,6 +176,7 @@ private struct EditorView: View {
             isPlaying = false
             playhead = 0
             selectedTakeID = nil
+            comparisonTakeID = nil
             viewerMode = .edit
         }
         .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
@@ -190,10 +192,19 @@ private struct EditorView: View {
             if let index = selectedShotIndex {
                 Group {
                     if viewerMode == .result, let url = selectedTakeURL(for: project.shots[index]) {
-                        ResultPlayerView(url: url)
+                        ResultPlayerView(url: url, frameRate: project.frameRate, frameCount: project.shots[index].frameCount, playhead: $playhead)
                             .id(url)
                     } else if viewerMode == .result {
                         ContentUnavailableView("No playable Take", systemImage: "film", description: Text("Render a preview, then choose Preview on a completed Take."))
+                    } else if viewerMode == .compare,
+                              let primary = selectedTakeURL(for: project.shots[index]),
+                              let secondary = takeURL(comparisonTakeID, in: project.shots[index]) {
+                        HStack(spacing: 1) {
+                            ResultPlayerView(url: primary, frameRate: project.frameRate, frameCount: project.shots[index].frameCount, playhead: $playhead)
+                            ResultPlayerView(url: secondary, frameRate: project.frameRate, frameCount: project.shots[index].frameCount, playhead: $playhead, synchronizesPlayhead: false)
+                        }
+                    } else if viewerMode == .compare {
+                        ContentUnavailableView("Choose Two Takes", systemImage: "rectangle.split.2x1", description: Text("Preview one Take, then choose Compare on another."))
                     } else {
                         CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth)
                     }
@@ -236,6 +247,12 @@ private struct EditorView: View {
             ?? shot.takes.first { $0.isPromoted && $0.status == .completed }
             ?? shot.takes.reversed().first { $0.status == .completed && $0.outputRelativePath.map(isPlayableMovie) == true }
         guard let path = take?.outputRelativePath, isPlayableMovie(path), FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(filePath: path)
+    }
+
+    private func takeURL(_ id: UUID?, in shot: Shot) -> URL? {
+        guard let id, let path = shot.takes.first(where: { $0.id == id && $0.status == .completed })?.outputRelativePath,
+              isPlayableMovie(path), FileManager.default.fileExists(atPath: path) else { return nil }
         return URL(filePath: path)
     }
 
@@ -417,6 +434,7 @@ private struct LayerInspector: View {
     @Binding var selectedLayerID: UUID?
     @Binding var playhead: Int
     @Binding var selectedTakeID: UUID?
+    @Binding var comparisonTakeID: UUID?
     @Binding var viewerMode: ViewerMode
     let frameRate: FrameRate
     let characters: [CharacterBible]
@@ -620,6 +638,10 @@ private struct LayerInspector: View {
                                 selectedTakeID = shot.takes[index].id
                                 viewerMode = .result
                             },
+                            compare: {
+                                comparisonTakeID = shot.takes[index].id
+                                viewerMode = .compare
+                            },
                             promote: { shot.promoteTake(shot.takes[index].id) },
                             retake: { retake(from: index) },
                             delete: { deleteTake(at: index) },
@@ -802,6 +824,10 @@ private struct LayerInspector: View {
         if selectedTakeID == shot.takes[index].id {
             selectedTakeID = nil
             viewerMode = .edit
+        }
+        if comparisonTakeID == shot.takes[index].id {
+            comparisonTakeID = nil
+            viewerMode = .result
         }
         if let path = shot.takes[index].outputRelativePath { try? FileManager.default.removeItem(at: URL(filePath: path)) }
         shot.takes.remove(at: index)
@@ -1037,6 +1063,7 @@ private struct TakeRow: View {
     @Binding var take: Take
     let isSelected: Bool
     let preview: () -> Void
+    let compare: () -> Void
     let promote: () -> Void
     let retake: () -> Void
     let delete: () -> Void
@@ -1052,6 +1079,8 @@ private struct TakeRow: View {
                 if take.status == .completed, let path = take.outputRelativePath {
                     if isPlayableMovie(path) {
                         Button("Preview", systemImage: "play.rectangle.fill") { preview() }
+                        Button("Compare", systemImage: "rectangle.split.2x1") { compare() }
+                            .disabled(isSelected)
                     } else {
                         Button("Open", systemImage: "doc") { NSWorkspace.shared.open(URL(filePath: path)) }
                     }
@@ -1090,10 +1119,14 @@ private struct TakeRow: View {
 
 private struct ResultPlayerView: View {
     let url: URL
+    let frameRate: FrameRate
+    let frameCount: Int
+    @Binding var playhead: Int
+    var synchronizesPlayhead = true
 
     var body: some View {
         VStack(spacing: 0) {
-            NativeVideoPlayer(url: url)
+            NativeVideoPlayer(url: url, frameRate: frameRate, frameCount: frameCount, playhead: $playhead, synchronizesPlayhead: synchronizesPlayhead)
                 .background(Color.black)
             HStack {
                 Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -1110,19 +1143,51 @@ private struct ResultPlayerView: View {
 
 private struct NativeVideoPlayer: NSViewRepresentable {
     let url: URL
+    let frameRate: FrameRate
+    let frameCount: Int
+    @Binding var playhead: Int
+    let synchronizesPlayhead: Bool
+
+    @MainActor final class Coordinator {
+        var playhead: Binding<Int>
+        var observer: Any?
+
+        init(playhead: Binding<Int>) { self.playhead = playhead }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(playhead: $playhead) }
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.controlsStyle = .inline
         view.videoGravity = .resizeAspect
         view.player = AVPlayer(url: url)
+        if synchronizesPlayhead, let player = view.player {
+            let coordinator = context.coordinator
+            let framesPerSecond = frameRate.value
+            let lastFrame = frameCount - 1
+            context.coordinator.observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1 / frameRate.value, preferredTimescale: 600), queue: .main) { time in
+                let frame = min(max(Int((time.seconds * framesPerSecond).rounded(.down)), 0), lastFrame)
+                Task { @MainActor in
+                    if coordinator.playhead.wrappedValue != frame { coordinator.playhead.wrappedValue = frame }
+                }
+            }
+        }
         view.player?.play()
         return view
     }
 
-    func updateNSView(_ view: AVPlayerView, context: Context) {}
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        context.coordinator.playhead = $playhead
+        guard synchronizesPlayhead, let player = view.player else { return }
+        let currentFrame = Int((player.currentTime().seconds * frameRate.value).rounded(.down))
+        if abs(currentFrame - playhead) > 1 {
+            player.seek(to: CMTime(seconds: Double(playhead) / frameRate.value, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
 
-    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: Coordinator) {
+        if let observer = coordinator.observer { view.player?.removeTimeObserver(observer) }
         view.player?.pause()
         view.player = nil
     }
