@@ -146,7 +146,14 @@ public struct LTXVideoRenderer: ShotRenderer {
         process.arguments = arguments
         process.standardError = errors
         try process.run()
-        process.waitUntilExit()
+        while process.isRunning {
+            if Task.isCancelled {
+                process.terminate()
+                process.waitUntilExit()
+                throw CancellationError()
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
         guard process.terminationStatus == 0 else { throw LTXRenderError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)) }
     }
 }

@@ -12,6 +12,7 @@ private enum SidebarSelection: Hashable {
 
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
 private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result" }
+private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", takes = "Takes" }
 
 @main
 struct RSSStudioApp: App {
@@ -79,6 +80,8 @@ private struct EditorView: View {
     @State private var showsDepth = false
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
+    @State private var renderTask: Task<Void, Never>?
+    @State private var renderStartedAt: Date?
     @State private var isPlaying = false
     @State private var viewerMode = ViewerMode.edit
     @State private var selectedTakeID: UUID?
@@ -146,6 +149,9 @@ private struct EditorView: View {
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
                     .disabled(selectedShotIndex == nil || isRendering)
+                if isRendering {
+                    Button("Cancel Render", systemImage: "xmark.circle", role: .destructive) { cancelRender() }
+                }
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     Button("Check Project", systemImage: "checklist") { checkProject() }
                     Divider()
@@ -155,13 +161,7 @@ private struct EditorView: View {
                 .disabled(isRendering)
             }
             .safeAreaInset(edge: .bottom) {
-                HStack {
-                    if isRendering { ProgressView().controlSize(.small) }
-                    Text(renderStatus).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(8)
-                .background(.bar)
+                RenderStatusBar(status: renderStatus, isRendering: isRendering, startedAt: renderStartedAt)
             }
         } detail: {
             if let index = selectedShotIndex {
@@ -264,9 +264,10 @@ private struct EditorView: View {
         let requestProject = project
         let shotID = project.shots[shotIndex].id
         isRendering = true
+        renderStartedAt = .now
         renderStatus = "Rendering \(project.shots[shotIndex].name) take \(takeNumber)…"
 
-        Task {
+        renderTask = Task {
             do {
                 let router = RenderRouter()
                 await router.register(MetalCompositorRenderer())
@@ -296,6 +297,13 @@ private struct EditorView: View {
                     if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
                     renderStatus = "Take \(takeNumber) complete"
                 }
+            } catch is CancellationError {
+                if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
+                   let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
+                    project.shots[currentShot].takes[takeIndex].status = .failed
+                    project.shots[currentShot].takes[takeIndex].notes = "Cancelled"
+                }
+                renderStatus = "Render cancelled"
             } catch {
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
@@ -305,7 +313,14 @@ private struct EditorView: View {
                 renderStatus = error.localizedDescription
             }
             isRendering = false
+            renderStartedAt = nil
+            renderTask = nil
         }
+    }
+
+    private func cancelRender() {
+        renderStatus = "Cancelling render…"
+        renderTask?.cancel()
     }
 
     private func togglePlayback() {
@@ -374,6 +389,28 @@ private struct EditorView: View {
     }
 }
 
+private struct RenderStatusBar: View {
+    let status: String
+    let isRendering: Bool
+    let startedAt: Date?
+
+    var body: some View {
+        HStack {
+            if isRendering { ProgressView().controlSize(.small) }
+            Text(status).font(.caption).foregroundStyle(.secondary)
+            if let startedAt, isRendering {
+                SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("\(Int(context.date.timeIntervalSince(startedAt)))s")
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+        }
+        .padding(8)
+        .background(.bar)
+    }
+}
+
 private struct LayerInspector: View {
     @Binding var shot: Shot
     @Binding var assets: [String: Data]
@@ -393,11 +430,12 @@ private struct LayerInspector: View {
     @State private var editSteps = 12
     @State private var editSeed = 0
     @State private var editReferencePath: String?
+    @State private var inspectorTab = InspectorTab.layers
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-            if !shot.layers.contains(where: { $0.source != nil }) {
+            if inspectorTab == .layers && !shot.layers.contains(where: { $0.source != nil }) {
                 GroupBox("Start this Shot") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("1. Import an image  2. Choose a renderer  3. Render Preview  4. Review the Take")
@@ -423,6 +461,14 @@ private struct LayerInspector: View {
                 .monospacedDigit()
             }
             .padding(.horizontal, 8)
+            Picker("Inspector", selection: $inspectorTab) {
+                ForEach(InspectorTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(8)
+            if inspectorTab == .motion {
             Picker("Renderer", selection: $shot.preferredRendererID) {
                 Text("Automatic").tag(String?.none)
                 ForEach(rendererChoices) { choice in
@@ -434,6 +480,8 @@ private struct LayerInspector: View {
             TextField("Motion prompt for video generation", text: $shot.motionPrompt)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 8)
+            }
+            if inspectorTab == .layers {
             HStack {
                 Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
                 Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
@@ -539,38 +587,47 @@ private struct LayerInspector: View {
                 }
                 .padding(.horizontal, 8)
             }
+            }
+            if inspectorTab == .motion {
             Divider()
             CameraKeyframeEditor(shot: $shot, frame: playhead)
                 .id("camera-\(playhead)")
             Divider()
             InteractionEditor(shot: $shot, frame: playhead)
             Divider()
+            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
+            }
+            if inspectorTab == .audio {
             AudioClipEditor(shot: $shot)
             Divider()
             DialogueEditor(shot: $shot, characters: characters, frame: playhead)
-            Divider()
-            TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
-            if !shot.takes.isEmpty {
+            }
+            if inspectorTab == .takes {
                 Divider()
                 Label("Rendered Takes", systemImage: "film.stack")
                     .font(.headline)
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
-                List(Array(shot.takes.indices.reversed()), id: \.self) { index in
-                    TakeRow(
-                        take: $shot.takes[index],
-                        isSelected: selectedTakeID == shot.takes[index].id,
-                        preview: {
-                            selectedTakeID = shot.takes[index].id
-                            viewerMode = .result
-                        },
-                        promote: { shot.promoteTake(shot.takes[index].id) },
-                        retake: { retake(from: index) },
-                        delete: { deleteTake(at: index) },
-                        isRetaking: isRetaking
-                    )
+                if shot.takes.isEmpty {
+                    ContentUnavailableView("No Takes Yet", systemImage: "film", description: Text("Render a preview to create the first Take."))
+                        .frame(maxWidth: .infinity, minHeight: 180)
+                } else {
+                    List(Array(shot.takes.indices.reversed()), id: \.self) { index in
+                        TakeRow(
+                            take: $shot.takes[index],
+                            isSelected: selectedTakeID == shot.takes[index].id,
+                            preview: {
+                                selectedTakeID = shot.takes[index].id
+                                viewerMode = .result
+                            },
+                            promote: { shot.promoteTake(shot.takes[index].id) },
+                            retake: { retake(from: index) },
+                            delete: { deleteTake(at: index) },
+                            isRetaking: isRetaking
+                        )
+                    }
+                    .frame(minHeight: 220)
                 }
-                .frame(minHeight: 150)
             }
             }
         }
