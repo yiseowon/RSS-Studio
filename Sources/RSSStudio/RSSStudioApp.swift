@@ -93,6 +93,7 @@ private struct EditorView: View {
     @State private var selectedTakeID: UUID?
     @State private var comparisonTakeID: UUID?
     @State private var projectCheckReport: String?
+    @State private var showsProjectSettings = false
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -126,6 +127,7 @@ private struct EditorView: View {
                     Button("Character", action: addCharacter)
                     Button("Location", action: addLocation)
                 }
+                Button("Project Settings", systemImage: "gearshape") { showsProjectSettings = true }
             }
         } content: {
             content
@@ -179,6 +181,9 @@ private struct EditorView: View {
             Button("OK") { projectCheckReport = nil }
         } message: {
             Text(projectCheckReport ?? "")
+        }
+        .sheet(isPresented: $showsProjectSettings) {
+            ProjectSettingsView(project: $project)
         }
     }
 

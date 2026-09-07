@@ -9,6 +9,9 @@ struct ProjectLaunchView: View {
     @State private var window: NSWindow?
     @State private var showsNewProject = false
     @State private var projectName = "Untitled Anime"
+    @State private var resolution = Canvas(width: 1920, height: 1080)
+    @State private var frameRate = 24
+    @State private var shotDuration = 4.0
     @State private var openError: String?
 
     private var recentProjects: [URL] {
@@ -49,6 +52,9 @@ struct ProjectLaunchView: View {
                     VStack(spacing: 12) {
                         Button {
                             projectName = "Untitled Anime"
+                            resolution = Canvas(width: 1920, height: 1080)
+                            frameRate = 24
+                            shotDuration = 4
                             showsNewProject = true
                         } label: {
                             Label("New Project", systemImage: "plus.square.fill")
@@ -118,14 +124,36 @@ struct ProjectLaunchView: View {
                 TextField("Project Name", text: $projectName)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(create)
-                HStack {
-                    LabeledContent("Canvas", value: "1920 × 1080")
-                    Divider().frame(height: 18)
-                    LabeledContent("Frame Rate", value: "24 fps")
-                    Spacer()
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                    GridRow {
+                        Text("Canvas").foregroundStyle(.secondary)
+                        Picker("Canvas", selection: $resolution) {
+                            Text("HD · 1920 × 1080").tag(Canvas(width: 1920, height: 1080))
+                            Text("HD Ready · 1280 × 720").tag(Canvas(width: 1280, height: 720))
+                            Text("Square · 1080 × 1080").tag(Canvas(width: 1080, height: 1080))
+                        }
+                        .labelsHidden()
+                    }
+                    GridRow {
+                        Text("Frame Rate").foregroundStyle(.secondary)
+                        Picker("Frame Rate", selection: $frameRate) {
+                            Text("24 fps · Animation").tag(24)
+                            Text("30 fps").tag(30)
+                            Text("60 fps").tag(60)
+                        }
+                        .labelsHidden()
+                    }
+                    GridRow {
+                        Text("First Shot").foregroundStyle(.secondary)
+                        Picker("First Shot", selection: $shotDuration) {
+                            ForEach([2.0, 3.0, 4.0, 5.0, 8.0, 10.0], id: \.self) { seconds in
+                                Text("\(seconds, format: .number.precision(.fractionLength(0))) seconds").tag(seconds)
+                            }
+                        }
+                        .labelsHidden()
+                    }
                 }
                 .font(.callout)
-                .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
                     Button("Cancel") { showsNewProject = false }
@@ -151,6 +179,9 @@ struct ProjectLaunchView: View {
         showsNewProject = false
         var project = RSSProject.starter
         project.name = name
+        project.canvas = resolution
+        project.frameRate = FrameRate(frameRate)
+        project.shots[0].resize(to: Int(shotDuration * Double(frameRate)))
         let document = RSSProjectDocument(project: project)
         newDocument(document)
         window?.performClose(nil)
