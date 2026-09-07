@@ -161,7 +161,7 @@ private struct EditorView: View {
         } detail: {
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
+                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters)
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
@@ -477,6 +477,7 @@ private struct LayerInspector: View {
     @Binding var comparisonTakeID: UUID?
     @Binding var viewerMode: ViewerMode
     let frameRate: FrameRate
+    let canvas: RSSCore.Canvas
     let characters: [CharacterBible]
     @State private var importError: String?
     @State private var isSegmenting = false
@@ -798,9 +799,12 @@ private struct LayerInspector: View {
               let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
         let originalLayer = shot.layers[index]
         let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
-        let dimensions = editDimensions(for: sourceData)
+        let dimensions = editDimensions()
         let referenceData = editReferencePath.flatMap { assets[URL(filePath: $0).lastPathComponent] }.map { [$0] } ?? []
-        let prompt = referenceData.isEmpty ? editPrompt : "Use image 2 as the exact character identity reference. \(editPrompt)"
+        let composition = "Create a complete \(canvas.width):\(canvas.height) canvas composition that fills the entire frame. Extend or generate the scene naturally to every edge. Do not add black bars, borders, a portrait panel, or empty margins."
+        let prompt = referenceData.isEmpty
+            ? "\(composition) \(editPrompt)"
+            : "Use image 2 as the exact character identity reference. \(composition) \(editPrompt)"
         let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
         Task {
@@ -823,11 +827,10 @@ private struct LayerInspector: View {
         }
     }
 
-    private func editDimensions(for data: Data) -> (width: Int, height: Int) {
-        guard let image = NSBitmapImageRep(data: data) else { return (1024, 1024) }
-        let scale = min(1024 / Double(max(image.pixelsWide, image.pixelsHigh)), 1)
-        func aligned(_ value: Int) -> Int { max(16, Int((Double(value) * scale / 16).rounded()) * 16) }
-        return (aligned(image.pixelsWide), aligned(image.pixelsHigh))
+    private func editDimensions() -> (width: Int, height: Int) {
+        let scale = 1024 / Double(max(canvas.width, canvas.height))
+        func aligned(_ value: Int) -> Int { max(64, Int((Double(value) * scale / 16).rounded()) * 16) }
+        return (aligned(canvas.width), aligned(canvas.height))
     }
 
     private var approvedCharacterReferences: [(path: String, label: String, asset: AssetReference)] {
