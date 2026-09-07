@@ -44,6 +44,7 @@ public struct RenderPlan: Codable, Hashable, Sendable {
     public var motionPrompt: String?
     public var motionSeed: Int?
     public var motionQuality: VideoGenerationQuality?
+    public var performanceBeats: [PerformanceBeat]?
     public var characters: [CharacterBible]
     public var locations: [LocationBible]
     public var style: StyleBible
@@ -74,6 +75,7 @@ public struct RenderPlanCompiler: Sendable {
             motionPrompt: shot.motionPrompt,
             motionSeed: shot.motionSeed,
             motionQuality: shot.motionQuality,
+            performanceBeats: shot.performanceBeats,
             characters: request.project.characters,
             locations: request.project.locations,
             style: request.project.style
@@ -121,6 +123,7 @@ public struct RenderRequest: Sendable {
             motionPrompt: plan.motionPrompt ?? "",
             motionSeed: plan.motionSeed ?? 0,
             motionQuality: plan.motionQuality ?? .balanced,
+            performanceBeats: plan.performanceBeats ?? [],
             preferredRendererID: rendererID
         )
         var project = RSSProject(

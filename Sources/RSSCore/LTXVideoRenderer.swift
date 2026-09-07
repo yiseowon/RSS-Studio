@@ -83,13 +83,19 @@ public struct LTXVideoRenderer: ShotRenderer {
         let targetFrames = shot.frameCount
         let generatedFrames = Int(ceil(Double(max(targetFrames - 1, 0)) / 8)) * 8 + 1
         let preview = request.quality == .preview
-        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 256) : (768, 384)) : (preview ? (256, 512) : (384, 768))
+        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 288) : (1024, 576)) : (preview ? (288, 512) : (576, 1024))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
         let prompt = Self.composedPrompt(for: shot, style: request.project.style)
         let steps = Self.steps(for: shot.motionQuality)
         try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path])
         let duration = Double(targetFrames) / request.project.frameRate.value
-        try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path])
+        var finish = ["-y", "-i", raw.path, "-t", "\(duration)"]
+        if !preview {
+            let canvas = request.project.canvas
+            finish += ["-vf", "scale=\(canvas.width):\(canvas.height):force_original_aspect_ratio=decrease:flags=lanczos,pad=\(canvas.width):\(canvas.height):(ow-iw)/2:(oh-ih)/2:black"]
+        }
+        finish += ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path]
+        try execute(runtime.ffmpegURL, finish)
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
         return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
     }
@@ -121,9 +127,21 @@ public struct LTXVideoRenderer: ShotRenderer {
         if !shot.tracks.contains(where: { $0.target == .camera }) {
             safeguards.append("Keep the camera completely locked with no zoom, pan, tilt, or rotation.")
         }
+        let beats = shot.performanceBeats.sorted { $0.frame < $1.frame }.compactMap { beat -> String? in
+            let instruction = beat.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !instruction.isEmpty else { return nil }
+            let position = Int((Double(beat.frame) / Double(max(shot.frameCount - 1, 1)) * 100).rounded())
+            return "At about \(position)% of the shot, \(beat.kind.rawValue): \(instruction)."
+        }
+        if beats.isEmpty {
+            safeguards.append("Give the character subtle living performance: one natural blink near the middle, gentle breathing, and restrained hair and clothing follow-through. Keep these secondary motions small and do not change the primary action.")
+        } else {
+            safeguards.append("Performance timing: \(beats.joined(separator: " "))")
+        }
         let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if !styleNotes.isEmpty { safeguards.append("Project style: \(styleNotes.joined(separator: "; ")).") }
         safeguards.append("Perform the PRIMARY ACTION exactly as directed: \(motion). Do not replace it with a different action.")
+        safeguards.append("Every limb follows plausible anatomy. Keep hands, fingers, eyes, face, line work, colors, clothing details, and background stable without morphing, duplication, flicker, texture crawling, or frame-to-frame redesign.")
         safeguards.append("Silent visual shot without music, dialogue, or sound effects.")
         return safeguards.joined(separator: " ")
     }

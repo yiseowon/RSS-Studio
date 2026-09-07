@@ -547,9 +547,7 @@ private struct LayerInspector: View {
             }
             .pickerStyle(.menu)
             .padding(8)
-            TextField("Motion prompt for video generation", text: $shot.motionPrompt)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 8)
+            MotionDirectionEditor(shot: $shot)
             HStack {
                 Picker("Generation Quality", selection: $shot.motionQuality) {
                     Text("Fast").tag(VideoGenerationQuality.fast)
@@ -566,6 +564,7 @@ private struct LayerInspector: View {
                 .labelStyle(.iconOnly)
             }
             .padding(8)
+            PerformanceBeatEditor(shot: $shot, playhead: $playhead)
             }
             if inspectorTab == .layers {
             HStack {
@@ -948,6 +947,125 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+}
+
+private struct PerformanceBeatEditor: View {
+    @Binding var shot: Shot
+    @Binding var playhead: Int
+    @State private var kind = PerformanceBeatKind.gesture
+    @State private var instruction = ""
+
+    var body: some View {
+        GroupBox("Performance Beats") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Place expressions and gestures at the current playhead. Natural blink, breathing, and subtle follow-through are added automatically when this list is empty.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(shot.performanceBeats.sorted { $0.frame < $1.frame }) { beat in
+                    HStack {
+                        Text("F\(beat.frame)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Label(beat.instruction, systemImage: icon(for: beat.kind)).lineLimit(2)
+                        Spacer()
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            shot.performanceBeats.removeAll { $0.id == beat.id }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                    }
+                }
+                HStack {
+                    Picker("Beat", selection: $kind) {
+                        Text("Blink").tag(PerformanceBeatKind.blink)
+                        Text("Expression").tag(PerformanceBeatKind.expression)
+                        Text("Eye Line").tag(PerformanceBeatKind.gaze)
+                        Text("Gesture").tag(PerformanceBeatKind.gesture)
+                        Text("Hair / Clothes").tag(PerformanceBeatKind.secondaryMotion)
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    TextField("What happens at frame \(playhead)?", text: $instruction)
+                    Button("Add", systemImage: "plus", action: add)
+                        .disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                HStack {
+                    Button("Natural Blink") { addQuick(.blink, "closes and reopens both eyes naturally once") }
+                    Button("Small Hand Wave") { addQuick(.gesture, "raises one hand and gives a small restrained wave") }
+                    Button("Look Aside") { addQuick(.gaze, "briefly shifts the eyes to the side, then returns") }
+                }
+                .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func add() {
+        addQuick(kind, instruction.trimmingCharacters(in: .whitespacesAndNewlines))
+        instruction = ""
+    }
+
+    private func addQuick(_ kind: PerformanceBeatKind, _ instruction: String) {
+        shot.performanceBeats.append(PerformanceBeat(frame: playhead, kind: kind, instruction: instruction))
+        shot.performanceBeats.sort { $0.frame < $1.frame }
+    }
+
+    private func icon(for kind: PerformanceBeatKind) -> String {
+        switch kind {
+        case .blink: "eye"
+        case .expression: "face.smiling"
+        case .gaze: "eyes"
+        case .gesture: "hand.wave"
+        case .secondaryMotion: "wind"
+        }
+    }
+}
+
+private struct MotionDirectionEditor: View {
+    @Binding var shot: Shot
+
+    var body: some View {
+        GroupBox("Direction") {
+            VStack(alignment: .leading, spacing: 9) {
+                TextField("Describe the main action in this shot", text: $shot.motionPrompt, axis: .vertical)
+                    .lineLimit(2...5)
+                HStack {
+                    Text("Keep it concrete: subject, action, speed, and emotion.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Menu("Use Preset", systemImage: "sparkles") {
+                        Button("Quiet Acting") {
+                            apply("The character holds the pose with restrained breathing, a natural blink, and a very small change in expression. No walking or body translation.", beats: [])
+                        }
+                        Button("Conversational Acting") {
+                            apply("The character speaks with subtle facial acting and restrained upper-body movement while staying planted in place.", beats: [
+                                PerformanceBeat(frame: shot.frameCount / 3, kind: .blink, instruction: "blinks once naturally"),
+                                PerformanceBeat(frame: shot.frameCount * 2 / 3, kind: .gesture, instruction: "makes one small conversational hand gesture")
+                            ])
+                        }
+                        Button("Emotional Reaction") {
+                            apply("The character reacts emotionally in place: the expression changes first, followed by a small head and shoulder response.", beats: [
+                                PerformanceBeat(frame: shot.frameCount / 3, kind: .expression, instruction: "the expression clearly changes"),
+                                PerformanceBeat(frame: shot.frameCount / 2, kind: .secondaryMotion, instruction: "hair and clothing settle after the reaction")
+                            ])
+                        }
+                        Button("Walk Cycle") {
+                            apply("The character walks forward at a steady natural pace with alternating arm swing and stable body proportions.", beats: [
+                                PerformanceBeat(frame: shot.frameCount / 2, kind: .blink, instruction: "blinks briefly without interrupting the walk")
+                            ])
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func apply(_ direction: String, beats: [PerformanceBeat]) {
+        shot.motionPrompt = direction
+        shot.performanceBeats = beats
     }
 }
 

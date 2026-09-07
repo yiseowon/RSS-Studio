@@ -12,6 +12,7 @@ import Testing
     project.characters = [CharacterBible(name: "Mina", identityNotes: ["amber eyes"])]
     project.shots[0].motionSeed = 73
     project.shots[0].motionQuality = .high
+    project.shots[0].performanceBeats = [PerformanceBeat(frame: 18, kind: .blink, instruction: "blink once")]
     try ProjectStore().save(project, to: url)
     #expect(try ProjectStore().load(from: url) == project)
 }
@@ -537,7 +538,7 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: result.outputURL.path))
     let fitted = NSBitmapImageRep(data: try Data(contentsOf: result.outputURL.deletingLastPathComponent().appending(path: "first-frame.png")))
     #expect(fitted?.pixelsWide == 512)
-    #expect(fitted?.pixelsHigh == 256)
+    #expect(fitted?.pixelsHigh == 288)
 }
 
 @Test func ltxAutomaticallyProtectsTwoDimensionalStyleAndSilencesOutput() {
@@ -553,6 +554,14 @@ import Testing
     #expect(prompt.contains("limited pastel palette"))
     #expect(prompt.contains("Silent visual shot"))
     #expect(prompt.contains("Keep both feet fixed"))
+    #expect(prompt.contains("one natural blink near the middle"))
+    #expect(prompt.contains("without morphing"))
+
+    shot.performanceBeats = [PerformanceBeat(frame: 12, kind: .gesture, instruction: "raises the right hand in a small wave")]
+    let directed = LTXVideoRenderer.composedPrompt(for: shot, style: style)
+    #expect(directed.contains("At about 26%"))
+    #expect(directed.contains("raises the right hand"))
+    #expect(!directed.contains("one natural blink near the middle"))
 
     shot.motionPrompt = "walk forward slowly"
     #expect(!LTXVideoRenderer.composedPrompt(for: shot, style: style).contains("Keep both feet fixed"))

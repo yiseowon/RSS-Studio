@@ -497,6 +497,24 @@ public enum VideoGenerationQuality: String, Codable, CaseIterable, Sendable {
     case fast, balanced, high
 }
 
+public enum PerformanceBeatKind: String, Codable, CaseIterable, Sendable {
+    case blink, expression, gaze, gesture, secondaryMotion
+}
+
+public struct PerformanceBeat: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var frame: Int
+    public var kind: PerformanceBeatKind
+    public var instruction: String
+
+    public init(id: UUID = UUID(), frame: Int, kind: PerformanceBeatKind, instruction: String) {
+        self.id = id
+        self.frame = frame
+        self.kind = kind
+        self.instruction = instruction
+    }
+}
+
 public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -510,10 +528,11 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var motionPrompt: String
     public var motionSeed: Int
     public var motionQuality: VideoGenerationQuality
+    public var performanceBeats: [PerformanceBeat]
     public var takes: [Take]
     public var preferredRendererID: String?
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, performanceBeats: [PerformanceBeat] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -527,11 +546,12 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.motionPrompt = motionPrompt
         self.motionSeed = motionSeed
         self.motionQuality = motionQuality
+        self.performanceBeats = performanceBeats
         self.takes = takes
         self.preferredRendererID = preferredRendererID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, motionSeed, motionQuality, takes, preferredRendererID }
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, motionSeed, motionQuality, performanceBeats, takes, preferredRendererID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -547,6 +567,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         motionPrompt = try values.decodeIfPresent(String.self, forKey: .motionPrompt) ?? ""
         motionSeed = try values.decodeIfPresent(Int.self, forKey: .motionSeed) ?? 0
         motionQuality = try values.decodeIfPresent(VideoGenerationQuality.self, forKey: .motionQuality) ?? .balanced
+        performanceBeats = try values.decodeIfPresent([PerformanceBeat].self, forKey: .performanceBeats) ?? []
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
     }
@@ -597,6 +618,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             motionPrompt: motionPrompt,
             motionSeed: motionSeed,
             motionQuality: motionQuality,
+            performanceBeats: performanceBeats.map { PerformanceBeat(frame: $0.frame, kind: $0.kind, instruction: $0.instruction) },
             preferredRendererID: preferredRendererID
         )
     }
@@ -662,6 +684,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             dialogueCues[index].endFrame = endFrame
             dialogueCues[index].visemes.removeAll { $0.frame > endFrame }
         }
+        performanceBeats.removeAll { $0.frame >= newFrameCount }
     }
 
     public func keyframeFrames(for layerID: UUID?) -> [Int] {
