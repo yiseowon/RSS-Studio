@@ -550,6 +550,10 @@ import Testing
     #expect(prompt.contains("thin charcoal outlines"))
     #expect(prompt.contains("limited pastel palette"))
     #expect(prompt.contains("Silent visual shot"))
+    #expect(prompt.contains("Keep both feet fixed"))
+
+    shot.motionPrompt = "walk forward slowly"
+    #expect(!LTXVideoRenderer.composedPrompt(for: shot, style: style).contains("Keep both feet fixed"))
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
