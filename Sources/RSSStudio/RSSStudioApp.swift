@@ -276,7 +276,7 @@ private struct EditorView: View {
     private func render(_ quality: RenderQuality) {
         guard let shotIndex = selectedShotIndex else { return }
         let takeNumber = (project.shots[shotIndex].takes.map(\.number).max() ?? 0) + 1
-        let take = Take(number: takeNumber, rendererID: "pending", status: .rendering)
+        let take = Take(number: takeNumber, rendererID: project.shots[shotIndex].preferredRendererID ?? "automatic", status: .rendering)
         project.shots[shotIndex].takes.append(take)
         let requestProject = project
         let shotID = project.shots[shotIndex].id
@@ -498,6 +498,18 @@ private struct LayerInspector: View {
             TextField("Motion prompt for video generation", text: $shot.motionPrompt)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 8)
+            HStack {
+                Picker("Generation Quality", selection: $shot.motionQuality) {
+                    Text("Fast").tag(VideoGenerationQuality.fast)
+                    Text("Balanced").tag(VideoGenerationQuality.balanced)
+                    Text("High").tag(VideoGenerationQuality.high)
+                }
+                .pickerStyle(.segmented)
+                TextField("Seed", value: $shot.motionSeed, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+            }
+            .padding(8)
             }
             if inspectorTab == .layers {
             HStack {
@@ -644,6 +656,7 @@ private struct LayerInspector: View {
                             },
                             promote: { shot.promoteTake(shot.takes[index].id) },
                             retake: { retake(from: index) },
+                            retry: { retake(from: index) },
                             delete: { deleteTake(at: index) },
                             isRetaking: isRetaking
                         )
@@ -836,7 +849,7 @@ private struct LayerInspector: View {
     private func retake(from index: Int) {
         guard shot.takes.indices.contains(index),
               let plan = shot.takes[index].renderPlan,
-              shot.takes[index].status == .completed else { return }
+              [.completed, .failed].contains(shot.takes[index].status) else { return }
         let parent = shot.takes[index]
         let number = (shot.takes.map(\.number).max() ?? 0) + 1
         let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: plan, parentTakeID: parent.id)
@@ -855,9 +868,11 @@ private struct LayerInspector: View {
                 for plugin in try RendererPluginManifest.load(from: plugins) {
                     await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
                 }
-                let request = RenderRequest(plan: plan, rendererID: parent.rendererID, outputDirectory: output, assets: assets)
+                let rendererID = ["pending", "automatic"].contains(parent.rendererID) ? nil : parent.rendererID
+                let request = RenderRequest(plan: plan, rendererID: rendererID, outputDirectory: output, assets: assets)
                 let result = try await ShotEngine(router: router).render(request)
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
+                    shot.takes[resultIndex].rendererID = result.rendererID
                     shot.takes[resultIndex].status = .completed
                     shot.takes[resultIndex].outputRelativePath = result.outputURL.path
                 }
@@ -1066,6 +1081,7 @@ private struct TakeRow: View {
     let compare: () -> Void
     let promote: () -> Void
     let retake: () -> Void
+    let retry: () -> Void
     let delete: () -> Void
     let isRetaking: Bool
 
@@ -1088,6 +1104,10 @@ private struct TakeRow: View {
                         .labelStyle(.iconOnly)
                     Button("Promote", systemImage: "star") { promote() }.disabled(take.isPromoted)
                     Button("Retake", systemImage: "arrow.clockwise") { retake() }
+                        .disabled(take.renderPlan == nil || isRetaking)
+                }
+                if take.status == .failed {
+                    Button("Retry", systemImage: "arrow.clockwise") { retry() }
                         .disabled(take.renderPlan == nil || isRetaking)
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) { delete() }

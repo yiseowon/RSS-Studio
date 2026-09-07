@@ -10,6 +10,8 @@ import Testing
     let url = root.appending(path: "sample.rssproject")
     var project = RSSProject.starter
     project.characters = [CharacterBible(name: "Mina", identityNotes: ["amber eyes"])]
+    project.shots[0].motionSeed = 73
+    project.shots[0].motionQuality = .high
     try ProjectStore().save(project, to: url)
     #expect(try ProjectStore().load(from: url) == project)
 }
@@ -554,6 +556,9 @@ import Testing
 
     shot.motionPrompt = "walk forward slowly"
     #expect(!LTXVideoRenderer.composedPrompt(for: shot, style: style).contains("Keep both feet fixed"))
+    #expect(LTXVideoRenderer.steps(for: .fast) == (4, 2))
+    #expect(LTXVideoRenderer.steps(for: .balanced) == (8, 3))
+    #expect(LTXVideoRenderer.steps(for: .high) == (12, 5))
 }
 
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {

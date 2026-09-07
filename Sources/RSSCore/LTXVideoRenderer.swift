@@ -86,11 +86,20 @@ public struct LTXVideoRenderer: ShotRenderer {
         let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 256) : (768, 384)) : (preview ? (256, 512) : (384, 768))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
         let prompt = Self.composedPrompt(for: shot, style: request.project.style)
-        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "0", "--low-ram", "--quiet", "--output", raw.path])
+        let steps = Self.steps(for: shot.motionQuality)
+        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path])
         let duration = Double(targetFrames) / request.project.frameRate.value
         try execute(runtime.ffmpegURL, ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path])
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
         return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+    }
+
+    static func steps(for quality: VideoGenerationQuality) -> (Int, Int) {
+        switch quality {
+        case .fast: (4, 2)
+        case .balanced: (8, 3)
+        case .high: (12, 5)
+        }
     }
 
     static func composedPrompt(for shot: Shot, style: StyleBible) -> String {

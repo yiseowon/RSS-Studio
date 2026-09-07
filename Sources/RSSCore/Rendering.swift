@@ -42,6 +42,8 @@ public struct RenderPlan: Codable, Hashable, Sendable {
     public var audioClips: [AudioClip]
     public var dialogueCues: [DialogueCue]
     public var motionPrompt: String?
+    public var motionSeed: Int?
+    public var motionQuality: VideoGenerationQuality?
     public var characters: [CharacterBible]
     public var locations: [LocationBible]
     public var style: StyleBible
@@ -70,6 +72,8 @@ public struct RenderPlanCompiler: Sendable {
             audioClips: shot.audioClips,
             dialogueCues: shot.dialogueCues,
             motionPrompt: shot.motionPrompt,
+            motionSeed: shot.motionSeed,
+            motionQuality: shot.motionQuality,
             characters: request.project.characters,
             locations: request.project.locations,
             style: request.project.style
@@ -115,6 +119,8 @@ public struct RenderRequest: Sendable {
             audioClips: plan.audioClips,
             dialogueCues: plan.dialogueCues,
             motionPrompt: plan.motionPrompt ?? "",
+            motionSeed: plan.motionSeed ?? 0,
+            motionQuality: plan.motionQuality ?? .balanced,
             preferredRendererID: rendererID
         )
         var project = RSSProject(

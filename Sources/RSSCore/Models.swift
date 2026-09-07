@@ -493,6 +493,10 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public enum VideoGenerationQuality: String, Codable, CaseIterable, Sendable {
+    case fast, balanced, high
+}
+
 public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -504,10 +508,12 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var audioClips: [AudioClip]
     public var dialogueCues: [DialogueCue]
     public var motionPrompt: String
+    public var motionSeed: Int
+    public var motionQuality: VideoGenerationQuality
     public var takes: [Take]
     public var preferredRendererID: String?
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, takes: [Take] = [], preferredRendererID: String? = nil) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -519,11 +525,13 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.audioClips = audioClips
         self.dialogueCues = dialogueCues
         self.motionPrompt = motionPrompt
+        self.motionSeed = motionSeed
+        self.motionQuality = motionQuality
         self.takes = takes
         self.preferredRendererID = preferredRendererID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, takes, preferredRendererID }
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, motionSeed, motionQuality, takes, preferredRendererID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -537,6 +545,8 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         audioClips = try values.decodeIfPresent([AudioClip].self, forKey: .audioClips) ?? []
         dialogueCues = try values.decodeIfPresent([DialogueCue].self, forKey: .dialogueCues) ?? []
         motionPrompt = try values.decodeIfPresent(String.self, forKey: .motionPrompt) ?? ""
+        motionSeed = try values.decodeIfPresent(Int.self, forKey: .motionSeed) ?? 0
+        motionQuality = try values.decodeIfPresent(VideoGenerationQuality.self, forKey: .motionQuality) ?? .balanced
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
     }
@@ -585,6 +595,8 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             audioClips: copiedAudio,
             dialogueCues: copiedDialogue,
             motionPrompt: motionPrompt,
+            motionSeed: motionSeed,
+            motionQuality: motionQuality,
             preferredRendererID: preferredRendererID
         )
     }
