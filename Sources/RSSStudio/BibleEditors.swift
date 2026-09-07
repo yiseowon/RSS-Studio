@@ -112,6 +112,8 @@ struct LocationBibleEditor: View {
 
 struct StyleBibleEditor: View {
     @Binding var style: StyleBible
+    @Binding var assets: [String: Data]
+    @State private var importError: String?
 
     var body: some View {
         Form {
@@ -126,9 +128,41 @@ struct StyleBibleEditor: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Style Bible")
+        .alert("Couldn’t Add Style Reference", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK") { importError = nil }
+        } message: { Text(importError ?? "Unknown error") }
     }
 
     private func dimension(_ title: String, _ value: Binding<StyleDimension>) -> some View {
-        Section(title) { TextEditor(text: value.notes).frame(minHeight: 55) }
+        Section(title) {
+            TextEditor(text: value.notes).frame(minHeight: 55)
+            ForEach(value.wrappedValue.references) { reference in
+                HStack {
+                    Label(reference.asset.name, systemImage: "photo")
+                    Spacer()
+                    Text(reference.approval.rawValue.capitalized)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Button("Add \(title) Reference", systemImage: "photo.badge.plus") {
+                importReference(into: value, title: title)
+            }
+        }
+    }
+
+    private func importReference(into dimension: Binding<StyleDimension>, title: String) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "Choose an approved \(title.lowercased()) reference."
+        panel.prompt = "Add Style Reference"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+            assets[storedName] = try Data(contentsOf: url)
+            let asset = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
+            dimension.wrappedValue.references.append(BibleReference(asset: asset, role: .style, approval: .approved))
+        } catch { importError = error.localizedDescription }
     }
 }

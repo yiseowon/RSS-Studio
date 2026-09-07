@@ -171,7 +171,7 @@ private struct EditorView: View {
         } detail: {
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) })
+                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) })
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
@@ -288,7 +288,7 @@ private struct EditorView: View {
                 LocationBibleEditor(location: $project.locations[index])
             }
         case .style:
-            StyleBibleEditor(style: $project.style)
+            StyleBibleEditor(style: $project.style, assets: $assets)
         case nil:
             ContentUnavailableView("Select a project item", systemImage: "sidebar.left")
         }
@@ -510,6 +510,7 @@ private struct LayerInspector: View {
     @Binding var comparisonTakeID: UUID?
     @Binding var viewerMode: ViewerMode
     @Binding var taskProgress: StudioTaskProgress?
+    @Binding var style: StyleBible
     let frameRate: FrameRate
     let canvas: RSSCore.Canvas
     let characters: [CharacterBible]
@@ -671,8 +672,9 @@ private struct LayerInspector: View {
                     .padding(.horizontal, 8)
                 }
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.approval == .generated {
-                    HStack {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading) {
                         Button("Approve", systemImage: "checkmark.circle.fill") { approve(layerID: selectedLayerID) }
+                        Button("Save Look to Style Bible", systemImage: "paintpalette") { saveLookToStyleBible(layerID: selectedLayerID) }
                         Button("Reject", systemImage: "xmark.circle") { reject(layerID: selectedLayerID) }
                     }
                     .padding(.horizontal, 8)
@@ -886,11 +888,22 @@ private struct LayerInspector: View {
         let originalLayer = shot.layers[index]
         let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
         let dimensions = editDimensions()
-        let referenceData = editReferencePath.flatMap { assets[URL(filePath: $0).lastPathComponent] }.map { [$0] } ?? []
+        var referenceData: [Data] = []
+        var referenceInstructions: [String] = []
+        if let identity = editReferencePath.flatMap({ assets[URL(filePath: $0).lastPathComponent] }) {
+            referenceData.append(identity)
+            referenceInstructions.append("Use image \(referenceData.count + 1) as the exact character identity reference.")
+        }
+        if let styleReference = approvedStyleReference,
+           let data = assets[URL(filePath: styleReference.relativePath).lastPathComponent] {
+            referenceData.append(data)
+            referenceInstructions.append("Use image \(referenceData.count + 1) only as the drawing, line, color, and cel-shading style reference; do not copy its character or composition.")
+        }
         let composition = "Create a complete \(canvas.width):\(canvas.height) canvas composition that fills the entire frame. Extend or generate the scene naturally to every edge. Do not add black bars, borders, a portrait panel, or empty margins."
-        let prompt = referenceData.isEmpty
-            ? "\(composition) \(editPrompt)"
-            : "Use image 2 as the exact character identity reference. \(composition) \(editPrompt)"
+        let productionStyle = "Japanese television anime production frame. Clean controlled line art with uniform line weight, flat colors, crisp shapes, restrained highlights, and simple two-step cel shading. Avoid glossy AI illustration rendering, airbrushed gradients, bloom, plastic skin, painterly texture, and excessive hair highlights."
+        let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "; ")
+        let projectStyle = styleNotes.isEmpty ? "" : "Project style requirements: \(styleNotes)."
+        let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(editPrompt)"
         let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
         taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)
@@ -927,6 +940,13 @@ private struct LayerInspector: View {
         }
     }
 
+    private var approvedStyleReference: AssetReference? {
+        style.dimensions.lazy
+            .flatMap(\.references)
+            .first { $0.approval == .approved }?
+            .asset
+    }
+
     private func loadRecipe(_ recipe: ImageEditRecipe) {
         editPrompt = recipe.prompt
         editSteps = recipe.steps
@@ -953,6 +973,15 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers[index].approval = .approved
         shot.layers[index].lockPolicy = .layer
+    }
+
+    private func saveLookToStyleBible(layerID: UUID) {
+        guard let source = shot.layers.first(where: { $0.id == layerID })?.source else { return }
+        let reference = BibleReference(asset: source, role: .style, approval: .approved, notes: "Approved Shot look")
+        if !style.characterDesign.references.contains(where: { $0.asset == source }) {
+            style.characterDesign.references.append(reference)
+        }
+        approve(layerID: layerID)
     }
 
     private func generateDepth(layerID: UUID) {
@@ -1413,6 +1442,14 @@ private struct TakeRow: View {
             if let plan = take.renderPlan {
                 Text("\(plan.quality.rawValue.capitalized) · \((plan.motionQuality ?? .balanced).rawValue.capitalized) · seed \(plan.motionSeed ?? 0) · \(plan.frameCount) frames · \(plan.layers.count) layers")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if take.rendererID == "local.metal-compositor",
+               take.renderPlan?.motionPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                Label("Static layer preview — motion was not generated", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.medium)).foregroundStyle(.orange)
+            } else if take.rendererID == "local.ltx-2.5-mlx", take.status == .completed {
+                Label("Generated motion Take", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium)).foregroundStyle(.green)
             }
             if take.parentTakeID != nil {
                 Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
