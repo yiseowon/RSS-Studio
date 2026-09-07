@@ -1033,24 +1033,14 @@ private struct TakeRow: View {
 
 private struct ResultPlayerView: View {
     let url: URL
-    @State private var player: AVPlayer
-
-    init(url: URL) {
-        self.url = url
-        _player = State(initialValue: AVPlayer(url: url))
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            VideoPlayer(player: player)
+            NativeVideoPlayer(url: url)
                 .background(Color.black)
             HStack {
                 Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Button("Replay", systemImage: "arrow.counterclockwise") {
-                    player.seek(to: .zero)
-                    player.play()
-                }
                 Button("Show in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
@@ -1058,8 +1048,26 @@ private struct ResultPlayerView: View {
             .padding(8)
             .background(.bar)
         }
-        .onAppear { player.play() }
-        .onDisappear { player.pause() }
+    }
+}
+
+private struct NativeVideoPlayer: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        view.player = AVPlayer(url: url)
+        view.player?.play()
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {}
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player = nil
     }
 }
 
