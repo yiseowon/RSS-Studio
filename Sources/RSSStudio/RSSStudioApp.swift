@@ -17,9 +17,15 @@ private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion
 @main
 struct RSSStudioApp: App {
     var body: some Scene {
+        WindowGroup("RSS Studio", id: "project-launch") {
+            ProjectLaunchView()
+        }
+        .defaultSize(width: 1080, height: 700)
+
         DocumentGroup(newDocument: RSSProjectDocument()) { file in
             EditorView(project: file.$document.project, assets: file.$document.assets)
         }
+        .defaultSize(width: 1480, height: 920)
         Settings { BackendSettingsView() }
     }
 }
@@ -98,46 +104,32 @@ private struct EditorView: View {
             List(selection: $selection) {
                 Section("Shots") {
                     ForEach(project.shots) { shot in
-                        Label(shot.name, systemImage: "film.stack").tag(SidebarSelection.shot(shot.id))
-                            .contextMenu {
-                                Button("Duplicate Shot", systemImage: "plus.square.on.square") { duplicateShot(shot.id) }
-                                Button("Delete Shot", systemImage: "trash", role: .destructive) { deleteShot(shot.id) }
-                                    .disabled(project.shots.count == 1)
-                            }
+                        shotRow(shot)
                     }
                 }
                 Section("Bibles") {
                     ForEach(project.characters) { character in
-                        Label(character.name, systemImage: "person.crop.rectangle.stack").tag(SidebarSelection.character(character.id))
+                        characterRow(character)
                     }
                     ForEach(project.locations) { location in
-                        Label(location.name, systemImage: "building.2.crop.circle").tag(SidebarSelection.location(location.id))
+                        locationRow(location)
                     }
                     Label("Style Bible", systemImage: "paintpalette").tag(SidebarSelection.style)
                 }
             }
+            .listStyle(.sidebar)
             .navigationTitle(project.name)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 300)
             .toolbar {
-                Button("Add Shot", systemImage: "plus") {
-                    let shot = Shot(name: "SH\(String(format: "%03d", (project.shots.count + 1) * 10))")
-                    project.shots.append(shot)
-                    selection = .shot(shot.id)
-                }
+                Button("Add Shot", systemImage: "plus", action: addShot)
                 Menu("Add Bible", systemImage: "plus.rectangle.on.folder") {
-                    Button("Character") {
-                        let character = CharacterBible(name: "New Character")
-                        project.characters.append(character)
-                        selection = .character(character.id)
-                    }
-                    Button("Location") {
-                        let location = LocationBible(name: "New Location")
-                        project.locations.append(location)
-                        selection = .location(location.id)
-                    }
+                    Button("Character", action: addCharacter)
+                    Button("Location", action: addLocation)
                 }
             }
         } content: {
             content
+            .navigationSplitViewColumnWidth(min: 620, ideal: 820)
             .toolbar {
                 Picker("Viewer", selection: $viewerMode) {
                     ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -165,12 +157,16 @@ private struct EditorView: View {
                 RenderStatusBar(status: renderStatus, isRendering: isRendering, startedAt: renderStartedAt)
             }
         } detail: {
-            if let index = selectedShotIndex {
-                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
-            } else {
-                ContentUnavailableView("Select a shot", systemImage: "film")
+            Group {
+                if let index = selectedShotIndex {
+                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
+                } else {
+                    ContentUnavailableView("Select a shot", systemImage: "film")
+                }
             }
+            .navigationSplitViewColumnWidth(min: 390, ideal: 470, max: 620)
         }
+        .background(WorkspaceWindowFitter())
         .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
         .onChange(of: selection) {
             isPlaying = false
@@ -184,6 +180,45 @@ private struct EditorView: View {
         } message: {
             Text(projectCheckReport ?? "")
         }
+    }
+
+    private func shotRow(_ shot: Shot) -> some View {
+        Label(shot.name, systemImage: "film.stack")
+            .tag(SidebarSelection.shot(shot.id))
+            .contextMenu {
+                Button("Duplicate Shot", systemImage: "plus.square.on.square") { duplicateShot(shot.id) }
+                Button("Delete Shot", systemImage: "trash", role: .destructive) { deleteShot(shot.id) }
+                    .disabled(project.shots.count == 1)
+            }
+    }
+
+    private func characterRow(_ character: CharacterBible) -> some View {
+        Label(character.name, systemImage: "person.crop.rectangle.stack")
+            .tag(SidebarSelection.character(character.id))
+    }
+
+    private func locationRow(_ location: LocationBible) -> some View {
+        Label(location.name, systemImage: "building.2.crop.circle")
+            .tag(SidebarSelection.location(location.id))
+    }
+
+    private func addShot() {
+        let number = (project.shots.count + 1) * 10
+        let shot = Shot(name: "SH\(String(format: "%03d", number))")
+        project.shots.append(shot)
+        selection = .shot(shot.id)
+    }
+
+    private func addCharacter() {
+        let character = CharacterBible(name: "New Character")
+        project.characters.append(character)
+        selection = .character(character.id)
+    }
+
+    private func addLocation() {
+        let location = LocationBible(name: "New Location")
+        project.locations.append(location)
+        selection = .location(location.id)
     }
 
     @ViewBuilder private var content: some View {
@@ -452,7 +487,7 @@ private struct LayerInspector: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
             if inspectorTab == .layers && !shot.layers.contains(where: { $0.source != nil }) {
                 GroupBox("Start this Shot") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -466,19 +501,31 @@ private struct LayerInspector: View {
                 }
                 .padding(8)
             }
-            HStack {
-                TextField("Shot Name", text: $shot.name)
-                    .textFieldStyle(.roundedBorder)
-                Stepper("\(shot.frameCount) frames · \(Double(shot.frameCount) / frameRate.value, format: .number.precision(.fractionLength(1)))s", value: Binding(
-                    get: { shot.frameCount },
-                    set: { frames in
-                        shot.resize(to: frames)
-                        playhead = min(playhead, frames - 1)
-                    }
-                ), in: Int(ceil(2 * frameRate.value))...Int(floor(10 * frameRate.value)))
-                .monospacedDigit()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Shot Settings", systemImage: "slider.horizontal.3")
+                        .font(.headline)
+                    Spacer()
+                    Text("1920 × 1080 · \(Int(frameRate.value)) fps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    TextField("Shot Name", text: $shot.name)
+                        .textFieldStyle(.roundedBorder)
+                    Stepper("\(shot.frameCount) frames · \(Double(shot.frameCount) / frameRate.value, format: .number.precision(.fractionLength(1)))s", value: Binding(
+                        get: { shot.frameCount },
+                        set: { frames in
+                            shot.resize(to: frames)
+                            playhead = min(playhead, frames - 1)
+                        }
+                    ), in: Int(ceil(2 * frameRate.value))...Int(floor(10 * frameRate.value)))
+                    .monospacedDigit()
+                }
             }
-            .padding(.horizontal, 8)
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 10)
             Picker("Inspector", selection: $inspectorTab) {
                 ForEach(InspectorTab.allCases, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
@@ -669,7 +716,9 @@ private struct LayerInspector: View {
                 }
             }
             }
+            .padding(.bottom, 12)
         }
+        .background(Color(nsColor: .underPageBackgroundColor))
         .navigationTitle("Shot")
         .toolbar {
             Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
