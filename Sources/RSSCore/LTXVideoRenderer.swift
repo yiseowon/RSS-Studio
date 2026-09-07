@@ -12,7 +12,10 @@ public enum LTXRenderError: LocalizedError {
         switch self {
         case .missingSource: "LTX requires a visible source image layer."
         case .emptyPrompt: "Enter a motion prompt for the shot."
-        case .processFailed(let status, let message): "LTX exited with status \(status): \(message)"
+        case .processFailed(_, let message) where message.contains("ffmpeg not found"):
+            "Video tools were not available to LTX. Restart RSS Studio and retry the Take."
+        case .processFailed(let status, let message):
+            "LTX stopped with status \(status): \(message.split(separator: "\n").last.map(String.init) ?? "Unknown error")"
         case .missingOutput: "LTX did not produce a video."
         }
     }
@@ -171,6 +174,11 @@ public struct LTXVideoRenderer: ShotRenderer {
         let errors = Pipe()
         process.executableURL = executable
         process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        let toolDirectory = runtime.ffmpegURL.deletingLastPathComponent().path
+        let currentPath = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PATH"] = "\(toolDirectory):\(currentPath)"
+        process.environment = environment
         process.standardError = errors
         try process.run()
         while process.isRunning {
