@@ -460,6 +460,28 @@ import Testing
     #expect(!runtime.isModelReady)
 }
 
+@Test func qwenRuntimeDetectsComponentBasedSnapshotWithoutModelIndex() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let snapshot = root.appending(path: "cache/models--AbstractFramework--qwen-image-edit-2511-4bit/snapshots/revision")
+    let executable = root.appending(path: "mlxgen")
+    try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+    for path in [
+        "text_encoder/model.safetensors.index.json",
+        "transformer/model.safetensors.index.json",
+        "vae/model.safetensors.index.json",
+        "tokenizer/tokenizer.json"
+    ] {
+        let file = snapshot.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: file)
+    }
+    FileManager.default.createFile(atPath: executable.path, contents: Data())
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+    let runtime = QwenImageEditRuntime(executableURL: executable, cacheURL: root.appending(path: "cache"))
+    #expect(runtime.isReady)
+}
+
 @Test func qwenProcessorRunsExternalMLXContract() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let executable = root.appending(path: "fake-mlxgen")

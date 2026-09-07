@@ -110,7 +110,18 @@ public struct QwenImageEditRuntime: Equatable, Sendable {
         if let files = FileManager.default.enumerator(at: repository, includingPropertiesForKeys: nil),
            files.compactMap({ $0 as? URL }).contains(where: { $0.pathExtension == "incomplete" }) { return false }
         guard let folders = try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil) else { return false }
-        return folders.contains { FileManager.default.fileExists(atPath: $0.appending(path: "model_index.json").path) }
+        return folders.contains { snapshot in
+            if FileManager.default.fileExists(atPath: snapshot.appending(path: "model_index.json").path) { return true }
+            let requiredComponentIndexes = [
+                "text_encoder/model.safetensors.index.json",
+                "transformer/model.safetensors.index.json",
+                "vae/model.safetensors.index.json",
+                "tokenizer/tokenizer.json"
+            ]
+            return requiredComponentIndexes.allSatisfy {
+                FileManager.default.fileExists(atPath: snapshot.appending(path: $0).path)
+            }
+        }
     }
     public var isReady: Bool { isRuntimeReady && isModelReady }
 
