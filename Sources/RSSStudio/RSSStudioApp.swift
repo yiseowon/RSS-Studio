@@ -743,18 +743,22 @@ private struct LayerInspector: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("1. Create Preview  →  2. Review motion  →  3. Create Final")
                             .font(.caption).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 5) {
+                            readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
+                            readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
+                            readinessRow("Video renderer", ready: hasVideoRenderer, detail: hasVideoRenderer ? "LTX 2.5 ready" : "LTX 2.5 is unavailable")
+                            readinessRow("Identity lock", ready: hasIdentityReference, detail: hasIdentityReference ? "Approved reference linked" : "Recommended before Final")
+                            readinessRow("Style lock", ready: approvedStyleReference != nil, detail: approvedStyleReference != nil ? "Approved look linked" : "Default TV-anime look")
+                        }
+                        .padding(9)
+                        .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
                         HStack {
                             Button("Create Preview", systemImage: "play.rectangle", action: renderPreview)
                                 .buttonStyle(.borderedProminent)
                             Button("Create Final", systemImage: "film", action: renderFinal)
                             Spacer()
                         }
-                        .disabled(isRendering || shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Text(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                             ? "Add a Direction in Motion before rendering animation."
-                             : "Animation renderer ready: \(shot.preferredRendererID == nil ? "Automatic · prefers LTX" : shot.preferredRendererID!)")
-                            .font(.caption)
-                            .foregroundStyle(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .orange : .secondary)
+                        .disabled(isRendering || !canGenerateMotion)
                     }
                 }
                 .padding(8)
@@ -945,6 +949,37 @@ private struct LayerInspector: View {
             .flatMap(\.references)
             .first { $0.approval == .approved }?
             .asset
+    }
+
+    private var hasVisibleSource: Bool {
+        shot.layers.contains { $0.isVisible && $0.source != nil }
+    }
+
+    private var hasMotionDirection: Bool {
+        !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasVideoRenderer: Bool {
+        rendererChoices.contains { $0.id == "local.ltx-2.5-mlx" }
+    }
+
+    private var hasIdentityReference: Bool {
+        !characters.flatMap(\.approvedReferences).isEmpty
+    }
+
+    private var canGenerateMotion: Bool {
+        hasVisibleSource && hasMotionDirection && hasVideoRenderer
+    }
+
+    @ViewBuilder
+    private func readinessRow(_ title: String, ready: Bool, detail: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(ready ? .green : .orange)
+            Text(title).font(.caption.weight(.medium))
+            Spacer()
+            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
     }
 
     private func loadRecipe(_ recipe: ImageEditRecipe) {
