@@ -370,12 +370,18 @@ private struct EditorView: View {
                 let result = try await ShotEngine(router: router).render(request)
                 activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
                 let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
+                let identitySource = requestProject.shots[shotIndex].layers.first(where: { $0.isVisible && $0.source != nil })?.source.flatMap { request.data(for: $0) }
+                var identity: VisualIdentityReport?
+                if let identitySource, isPlayableMovie(result.outputURL.path) {
+                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: identitySource, videoURL: result.outputURL)
+                }
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
                     project.shots[currentShot].takes[takeIndex].rendererID = result.rendererID
                     project.shots[currentShot].takes[takeIndex].status = .completed
                     project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
                     project.shots[currentShot].takes[takeIndex].qualityReport = report
+                    project.shots[currentShot].takes[takeIndex].identityReport = identity
                     selectedTakeID = take.id
                     if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
                     renderStatus = "Take \(takeNumber) complete"
@@ -758,6 +764,8 @@ private struct LayerInspector: View {
                                 Text(standard.displayName).tag(standard)
                             }
                         }
+                        Label("Quality checks are advisory. They never block Review, Final render, selection, or export.", systemImage: "info.circle")
+                            .font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Text("Partial Retake").font(.caption.weight(.semibold))
                             Stepper("From F\(retakeStartFrame + 1)", value: $retakeStartFrame, in: 0...max(shot.frameCount - 1, 0))
@@ -1116,6 +1124,9 @@ private struct LayerInspector: View {
             if report.hasSubjectDrift(for: shot.qualityStandard) {
                 fixes.append("Preserve the exact face, eye spacing, hairstyle silhouette, costume construction, colors, and body proportions in every frame.")
             }
+            if parent.identityReport?.suggestsReview == true {
+                fixes.append("Match the supplied character appearance exactly across the entire shot. Do not redesign facial features, hair, costume details, or proportions between poses.")
+            }
             plan.motionPrompt = ([plan.motionPrompt ?? ""] + fixes).filter { !$0.isEmpty }.joined(separator: " ")
             if plan.motionQuality == .fast { plan.motionQuality = .balanced }
         }
@@ -1148,11 +1159,17 @@ private struct LayerInspector: View {
                 let result = try await ShotEngine(router: router).render(request)
                 taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
                 let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
+                var identity: VisualIdentityReport?
+                if let source = plan.layers.first(where: { $0.source != nil })?.source,
+                   let data = request.data(for: source), isPlayableMovie(result.outputURL.path) {
+                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: result.outputURL)
+                }
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[resultIndex].rendererID = result.rendererID
                     shot.takes[resultIndex].status = .completed
                     shot.takes[resultIndex].outputRelativePath = result.outputURL.path
                     shot.takes[resultIndex].qualityReport = report
+                    shot.takes[resultIndex].identityReport = identity
                 }
             } catch {
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -1178,7 +1195,15 @@ private struct LayerInspector: View {
         Task {
             do {
                 let report = try await VideoQualityAnalyzer().analyze(URL(filePath: path))
-                if let current = shot.takes.firstIndex(where: { $0.id == takeID }) { shot.takes[current].qualityReport = report }
+                var identity: VisualIdentityReport?
+                if let source = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source,
+                   let data = assets[URL(filePath: source.relativePath).lastPathComponent] {
+                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: URL(filePath: path))
+                }
+                if let current = shot.takes.firstIndex(where: { $0.id == takeID }) {
+                    shot.takes[current].qualityReport = report
+                    shot.takes[current].identityReport = identity
+                }
             } catch { importError = error.localizedDescription }
             taskProgress = nil
         }
@@ -1241,11 +1266,17 @@ private struct LayerInspector: View {
                 try await patcher.replacing(range, in: URL(filePath: originalPath), with: segment.outputURL, frameRate: frameRate, outputURL: patchedURL)
                 let report = try? await VideoQualityAnalyzer().analyze(patchedURL)
                 let continuity = try? await patcher.continuity(in: patchedURL, around: range, frameRate: frameRate, totalFrames: shot.frameCount)
+                var identity: VisualIdentityReport?
+                if let source = fullPlan.layers.first(where: { $0.source != nil })?.source,
+                   let data = assets[URL(filePath: source.relativePath).lastPathComponent] {
+                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: patchedURL)
+                }
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[current].status = .completed
                     shot.takes[current].outputRelativePath = patchedURL.path
                     shot.takes[current].qualityReport = report
                     shot.takes[current].patchContinuity = continuity
+                    shot.takes[current].identityReport = identity
                 }
             } catch {
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -1662,7 +1693,7 @@ private struct TakeRow: View {
                     }
                 }
                 .font(.caption.weight(.medium))
-                if !report.passes(qualityStandard, allowsCompositionChange: allowsCompositionChange), take.renderPlan != nil {
+                if (!report.passes(qualityStandard, allowsCompositionChange: allowsCompositionChange) || take.identityReport?.suggestsReview == true), take.renderPlan != nil {
                     Button("Improve & Create New Take", systemImage: "wand.and.stars", action: improve)
                         .buttonStyle(.borderedProminent)
                         .disabled(isRetaking)
@@ -1684,6 +1715,11 @@ private struct TakeRow: View {
                 Label(continuity.hasVisibleSeam ? "Edit boundary may jump" : "Edit boundaries stable", systemImage: continuity.hasVisibleSeam ? "waveform.path.badge.exclamationmark" : "checkmark.seal.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(continuity.hasVisibleSeam ? .orange : .green)
+            }
+            if let identity = take.identityReport {
+                Label(identity.suggestsReview ? "Character consistency: review suggested" : "Character consistency: stable", systemImage: identity.suggestsReview ? "person.crop.circle.badge.exclamationmark" : "person.crop.circle.badge.checkmark")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(identity.suggestsReview ? .orange : .green)
             }
         }
         .padding(12)

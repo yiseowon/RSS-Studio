@@ -494,8 +494,9 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     public var qualityReport: VideoQualityReport?
     public var patchedRange: FrameRange?
     public var patchContinuity: PatchContinuityReport?
+    public var identityReport: VisualIdentityReport?
 
-    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil, parentTakeID: UUID? = nil, qualityReport: VideoQualityReport? = nil, patchedRange: FrameRange? = nil, patchContinuity: PatchContinuityReport? = nil) {
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil, parentTakeID: UUID? = nil, qualityReport: VideoQualityReport? = nil, patchedRange: FrameRange? = nil, patchContinuity: PatchContinuityReport? = nil, identityReport: VisualIdentityReport? = nil) {
         self.id = id
         self.number = number
         self.rendererID = rendererID
@@ -509,9 +510,10 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         self.qualityReport = qualityReport
         self.patchedRange = patchedRange
         self.patchContinuity = patchContinuity
+        self.identityReport = identityReport
     }
 
-    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan, parentTakeID, qualityReport, patchedRange, patchContinuity }
+    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan, parentTakeID, qualityReport, patchedRange, patchContinuity, identityReport }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -528,6 +530,7 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         qualityReport = try values.decodeIfPresent(VideoQualityReport.self, forKey: .qualityReport)
         patchedRange = try values.decodeIfPresent(FrameRange.self, forKey: .patchedRange)
         patchContinuity = try values.decodeIfPresent(PatchContinuityReport.self, forKey: .patchContinuity)
+        identityReport = try values.decodeIfPresent(VisualIdentityReport.self, forKey: .identityReport)
     }
 }
 
@@ -599,7 +602,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var preferredRendererID: String?
     public var qualityStandard: TakeQualityStandard
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, performanceBeats: [PerformanceBeat] = [], takes: [Take] = [], preferredRendererID: String? = nil, qualityStandard: TakeQualityStandard = .standard) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, performanceBeats: [PerformanceBeat] = [], takes: [Take] = [], preferredRendererID: String? = nil, qualityStandard: TakeQualityStandard = .relaxed) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -638,7 +641,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         performanceBeats = try values.decodeIfPresent([PerformanceBeat].self, forKey: .performanceBeats) ?? []
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
-        qualityStandard = try values.decodeIfPresent(TakeQualityStandard.self, forKey: .qualityStandard) ?? .standard
+        qualityStandard = try values.decodeIfPresent(TakeQualityStandard.self, forKey: .qualityStandard) ?? .relaxed
     }
 
     public mutating func promoteTake(_ id: UUID) {

@@ -29,12 +29,12 @@ import Testing
     #expect(borderline.passes(.relaxed))
 }
 
-@Test func legacyShotDefaultsToProductionQualityStandard() throws {
+@Test func legacyShotDefaultsToFlexibleQualityStandard() throws {
     let shot = Shot(name: "SH010")
     var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(shot)) as? [String: Any])
     object.removeValue(forKey: "qualityStandard")
     let migrated = try JSONDecoder.rss.decode(Shot.self, from: JSONSerialization.data(withJSONObject: object))
-    #expect(migrated.qualityStandard == .standard)
+    #expect(migrated.qualityStandard == .relaxed)
 }
 
 @Test func qualityReportDetectsCompositionAndSubjectDrift() throws {
@@ -54,6 +54,15 @@ import Testing
     let migrated = try JSONDecoder.rss.decode(VideoQualityReport.self, from: JSONSerialization.data(withJSONObject: legacy))
     #expect(migrated.compositionDrift == nil)
     #expect(migrated.issueFrames == nil)
+}
+
+@Test func visualIdentityFeaturePrintIsStableForIdenticalFrames() throws {
+    let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let cgImage = try #require(CIContext().createCGImage(image, from: image.extent))
+    let report = try VisualIdentityAnalyzer.compare(reference: cgImage, frames: [cgImage, cgImage])
+    #expect(report.averageReferenceDistance == 0)
+    #expect(report.maximumTemporalDistance == 0)
+    #expect(!report.suggestsReview)
 }
 
 @Test func projectRoundTripPreservesProductionData() throws {
@@ -154,10 +163,11 @@ import Testing
 }
 
 @Test func takePersistsPartialRetakeRange() throws {
-    let take = Take(number: 2, rendererID: "local.ltx-2.5-mlx", parentTakeID: UUID(), patchedRange: FrameRange(start: 24, end: 71), patchContinuity: PatchContinuityReport(entryChange: 0.02, exitChange: 0.03))
+    let take = Take(number: 2, rendererID: "local.ltx-2.5-mlx", parentTakeID: UUID(), patchedRange: FrameRange(start: 24, end: 71), patchContinuity: PatchContinuityReport(entryChange: 0.02, exitChange: 0.03), identityReport: VisualIdentityReport(sampledFrames: 5, averageReferenceDistance: 2, maximumTemporalDistance: 3))
     let decoded = try JSONDecoder.rss.decode(Take.self, from: JSONEncoder.rss.encode(take))
     #expect(decoded.patchedRange == FrameRange(start: 24, end: 71))
     #expect(decoded.patchContinuity?.hasVisibleSeam == false)
+    #expect(decoded.identityReport?.sampledFrames == 5)
 }
 
 @Test func frozenRenderPlanReconstructsEquivalentRetakeRequest() throws {
