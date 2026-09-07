@@ -508,6 +508,10 @@ private struct LayerInspector: View {
                 TextField("Seed", value: $shot.motionSeed, format: .number)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
+                Button("Random Seed", systemImage: "dice") {
+                    shot.motionSeed = Int.random(in: 0...Int(Int32.max))
+                }
+                .labelStyle(.iconOnly)
             }
             .padding(8)
             }
@@ -1116,7 +1120,7 @@ private struct TakeRow: View {
             TextField("Take notes", text: $take.notes)
                 .textFieldStyle(.roundedBorder)
             if let plan = take.renderPlan {
-                Text("\(plan.quality.rawValue.capitalized) · \(plan.frameCount) frames · \(plan.layers.count) layers · \(plan.tracks.count) tracks")
+                Text("\(plan.quality.rawValue.capitalized) · \((plan.motionQuality ?? .balanced).rawValue.capitalized) · seed \(plan.motionSeed ?? 0) · \(plan.frameCount) frames · \(plan.layers.count) layers")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if take.parentTakeID != nil {
