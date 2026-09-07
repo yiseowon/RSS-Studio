@@ -521,6 +521,42 @@ import Testing
     #expect(result.imageData == source)
 }
 
+@Test func qwenProcessorPreparesPortraitInputAtRequestedShotRatio() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let executable = root.appending(path: "fake-mlxgen")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let script = """
+    #!/bin/sh
+    input=""
+    output=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --image) [ -z "$input" ] && input="$2"; shift 2 ;;
+        --output) output="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    cp "$input" "$output"
+    """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let portrait = NSImage(size: NSSize(width: 100, height: 300))
+    portrait.lockFocus()
+    NSColor.systemBlue.setFill()
+    NSRect(x: 0, y: 0, width: 100, height: 300).fill()
+    portrait.unlockFocus()
+    let bitmap = NSBitmapImageRep(data: portrait.tiffRepresentation!)!
+    let source = bitmap.representation(using: .png, properties: [:])!
+    let request = ImageEditRequest(sourceData: source, prompt: "place in a classroom", width: 160, height: 90, outputDirectory: root.appending(path: "job"))
+
+    let result = try await QwenImageEditMLXProcessor(executableURL: executable).edit(request)
+    let prepared = try #require(NSBitmapImageRep(data: result.imageData))
+    #expect(prepared.pixelsWide == 160)
+    #expect(prepared.pixelsHigh == 90)
+}
+
 @Test func imageEditRecipeSurvivesLayerPersistence() throws {
     let reference = AssetReference(name: "Front", relativePath: "Assets/front.png")
     let recipe = ImageEditRecipe(processorID: "qwen", model: "2511", prompt: "smile", steps: 12, guidance: 4, seed: 42, reference: reference)

@@ -6,5 +6,6 @@ findings.md
 progress.md
 .swiftpm/
 DerivedData/
+outputs/
 *.xcuserstate
 .DS_Store
