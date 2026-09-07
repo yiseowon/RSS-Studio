@@ -547,6 +547,14 @@ public enum TakeQualityStandard: String, Codable, CaseIterable, Sendable {
     public var maximumBrightnessJumps: Int {
         switch self { case .relaxed: 3; case .standard: 2; case .strict: 1 }
     }
+
+    public var maximumCompositionDrift: Double {
+        switch self { case .relaxed: 0.32; case .standard: 0.24; case .strict: 0.16 }
+    }
+
+    public var maximumSubjectDrift: Double {
+        switch self { case .relaxed: 0.42; case .standard: 0.32; case .strict: 0.24 }
+    }
 }
 
 public enum PerformanceBeatKind: String, Codable, CaseIterable, Sendable {

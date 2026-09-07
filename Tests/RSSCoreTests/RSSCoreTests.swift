@@ -36,6 +36,23 @@ import Testing
     #expect(migrated.qualityStandard == .standard)
 }
 
+@Test func qualityReportDetectsCompositionAndSubjectDrift() throws {
+    let composition = VideoQualityReport(sampledFrames: 12, averageFrameChange: 0.08, stillFrameRatio: 0.1, brightnessJumpCount: 0, compositionDrift: 0.3, subjectDrift: 0.1)
+    #expect(composition.hasCompositionDrift(for: .standard))
+    #expect(!composition.passes(.standard))
+    #expect(composition.passes(.standard, allowsCompositionChange: true))
+
+    let subject = VideoQualityReport(sampledFrames: 12, averageFrameChange: 0.08, stillFrameRatio: 0.1, brightnessJumpCount: 0, compositionDrift: 0.1, subjectDrift: 0.4)
+    #expect(subject.hasSubjectDrift(for: .standard))
+    #expect(!subject.passes(.standard, allowsCompositionChange: true))
+
+    var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(subject)) as? [String: Any])
+    legacy.removeValue(forKey: "compositionDrift")
+    legacy.removeValue(forKey: "subjectDrift")
+    let migrated = try JSONDecoder.rss.decode(VideoQualityReport.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(migrated.compositionDrift == nil)
+}
+
 @Test func projectRoundTripPreservesProductionData() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let url = root.appending(path: "sample.rssproject")

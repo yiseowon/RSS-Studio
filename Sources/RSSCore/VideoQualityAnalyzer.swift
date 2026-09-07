@@ -7,12 +7,16 @@ public struct VideoQualityReport: Codable, Hashable, Sendable {
     public var averageFrameChange: Double
     public var stillFrameRatio: Double
     public var brightnessJumpCount: Int
+    public var compositionDrift: Double?
+    public var subjectDrift: Double?
 
-    public init(sampledFrames: Int, averageFrameChange: Double, stillFrameRatio: Double, brightnessJumpCount: Int) {
+    public init(sampledFrames: Int, averageFrameChange: Double, stillFrameRatio: Double, brightnessJumpCount: Int, compositionDrift: Double? = nil, subjectDrift: Double? = nil) {
         self.sampledFrames = sampledFrames
         self.averageFrameChange = averageFrameChange
         self.stillFrameRatio = stillFrameRatio
         self.brightnessJumpCount = brightnessJumpCount
+        self.compositionDrift = compositionDrift
+        self.subjectDrift = subjectDrift
     }
 
     public var hasVisibleMotion: Bool { sampledFrames > 1 && averageFrameChange >= 0.006 && stillFrameRatio < 0.9 }
@@ -26,8 +30,18 @@ public struct VideoQualityReport: Codable, Hashable, Sendable {
         brightnessJumpCount > standard.maximumBrightnessJumps
     }
 
-    public func passes(_ standard: TakeQualityStandard) -> Bool {
+    public func hasCompositionDrift(for standard: TakeQualityStandard) -> Bool {
+        compositionDrift.map { $0 > standard.maximumCompositionDrift } ?? false
+    }
+
+    public func hasSubjectDrift(for standard: TakeQualityStandard) -> Bool {
+        subjectDrift.map { $0 > standard.maximumSubjectDrift } ?? false
+    }
+
+    public func passes(_ standard: TakeQualityStandard, allowsCompositionChange: Bool = false) -> Bool {
         hasVisibleMotion(for: standard) && !hasFlickerRisk(for: standard)
+            && (allowsCompositionChange || !hasCompositionDrift(for: standard))
+            && !hasSubjectDrift(for: standard)
     }
 }
 
@@ -86,7 +100,34 @@ public struct VideoQualityAnalyzer: Sendable {
         }
         let average = changes.isEmpty ? 0 : changes.reduce(0, +) / Double(changes.count)
         let still = changes.isEmpty ? 1 : Double(changes.filter { $0 < 0.006 }.count) / Double(changes.count)
-        return .init(sampledFrames: luminanceSamples.count, averageFrameChange: average, stillFrameRatio: still, brightnessJumpCount: jumps)
+        let first = luminanceSamples.first ?? []
+        let last = luminanceSamples.last ?? []
+        let composition = macroDifference(first, last)
+        let count = min(first.count, last.count)
+        let start = count / 4, end = count * 3 / 4
+        let subject = start < end ? meanDifference(Array(first[start..<end]), Array(last[start..<end])) : 0
+        return .init(sampledFrames: luminanceSamples.count, averageFrameChange: average, stillFrameRatio: still, brightnessJumpCount: jumps, compositionDrift: composition, subjectDrift: subject)
+    }
+
+    private static func meanDifference(_ first: [Double], _ second: [Double]) -> Double {
+        let count = min(first.count, second.count)
+        guard count > 0 else { return 0 }
+        return zip(first.prefix(count), second.prefix(count)).reduce(0) { $0 + abs($1.0 - $1.1) } / Double(count)
+    }
+
+    private static func macroDifference(_ first: [Double], _ second: [Double]) -> Double {
+        let count = min(first.count, second.count)
+        guard count > 0 else { return 0 }
+        let blockSize = max(count / 36, 1)
+        let firstBlocks = stride(from: 0, to: count, by: blockSize).map { start in
+            let end = min(start + blockSize, count)
+            return first[start..<end].reduce(0, +) / Double(end - start)
+        }
+        let secondBlocks = stride(from: 0, to: count, by: blockSize).map { start in
+            let end = min(start + blockSize, count)
+            return second[start..<end].reduce(0, +) / Double(end - start)
+        }
+        return meanDifference(firstBlocks, secondBlocks)
     }
 
     private static func luminanceGrid(_ buffer: CVPixelBuffer) -> [Double] {

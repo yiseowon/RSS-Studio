@@ -801,7 +801,8 @@ private struct LayerInspector: View {
                             analyze: { analyzeTake(at: index) },
                             delete: { deleteTake(at: index) },
                             isRetaking: isRetaking,
-                            qualityStandard: shot.qualityStandard
+                            qualityStandard: shot.qualityStandard,
+                            allowsCompositionChange: shot.tracks.contains { $0.target == .camera }
                         )
                     }
                     }
@@ -1094,6 +1095,12 @@ private struct LayerInspector: View {
             }
             if report.hasFlickerRisk(for: shot.qualityStandard) {
                 fixes.append("Keep exposure, lighting, colors, line art, and background completely stable between frames without flashes or texture crawling.")
+            }
+            if !shot.tracks.contains(where: { $0.target == .camera }), report.hasCompositionDrift(for: shot.qualityStandard) {
+                fixes.append("Lock the original framing and camera. Keep the subject, horizon, desk, walls, and background landmarks in their original screen positions.")
+            }
+            if report.hasSubjectDrift(for: shot.qualityStandard) {
+                fixes.append("Preserve the exact face, eye spacing, hairstyle silhouette, costume construction, colors, and body proportions in every frame.")
             }
             plan.motionPrompt = ([plan.motionPrompt ?? ""] + fixes).filter { !$0.isEmpty }.joined(separator: " ")
             if plan.motionQuality == .fast { plan.motionQuality = .balanced }
@@ -1477,6 +1484,7 @@ private struct TakeRow: View {
     let delete: () -> Void
     let isRetaking: Bool
     let qualityStandard: TakeQualityStandard
+    let allowsCompositionChange: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1546,17 +1554,24 @@ private struct TakeRow: View {
                     .font(.caption.weight(.medium)).foregroundStyle(.green)
             }
             if let report = take.qualityReport {
-                HStack(spacing: 12) {
-                    Label(report.hasVisibleMotion(for: qualityStandard) ? "Motion detected" : "Mostly still", systemImage: report.hasVisibleMotion(for: qualityStandard) ? "figure.walk.motion" : "pause.circle.fill")
-                        .foregroundStyle(report.hasVisibleMotion(for: qualityStandard) ? .green : .orange)
-                    Label(report.hasFlickerRisk(for: qualityStandard) ? "Flicker risk" : "Stable brightness", systemImage: report.hasFlickerRisk(for: qualityStandard) ? "bolt.trianglebadge.exclamationmark.fill" : "sun.max.fill")
-                        .foregroundStyle(report.hasFlickerRisk(for: qualityStandard) ? .orange : .secondary)
-                    Spacer()
-                    Text("Still \(Int((report.stillFrameRatio * 100).rounded()))%")
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        qualityLabel(report.hasVisibleMotion(for: qualityStandard), good: "Motion detected", bad: "Mostly still", goodIcon: "figure.walk.motion", badIcon: "pause.circle.fill")
+                        qualityLabel(!report.hasFlickerRisk(for: qualityStandard), good: "Stable brightness", bad: "Flicker risk", goodIcon: "sun.max.fill", badIcon: "bolt.trianglebadge.exclamationmark.fill")
+                    }
+                    HStack(spacing: 12) {
+                        if allowsCompositionChange {
+                            Label("Directed camera", systemImage: "camera.fill").foregroundStyle(.secondary)
+                        } else {
+                            qualityLabel(!report.hasCompositionDrift(for: qualityStandard), good: "Framing stable", bad: "Framing drift", goodIcon: "viewfinder", badIcon: "rectangle.badge.exclamationmark")
+                        }
+                        qualityLabel(!report.hasSubjectDrift(for: qualityStandard), good: "Subject stable", bad: "Subject drift", goodIcon: "person.crop.rectangle", badIcon: "person.crop.rectangle.badge.exclamationmark")
+                        Spacer()
+                        Text("Still \(Int((report.stillFrameRatio * 100).rounded()))%").foregroundStyle(.secondary)
+                    }
                 }
                 .font(.caption.weight(.medium))
-                if !report.passes(qualityStandard), take.renderPlan != nil {
+                if !report.passes(qualityStandard, allowsCompositionChange: allowsCompositionChange), take.renderPlan != nil {
                     Button("Improve & Create New Take", systemImage: "wand.and.stars", action: improve)
                         .buttonStyle(.borderedProminent)
                         .disabled(isRetaking)
@@ -1580,6 +1595,12 @@ private struct TakeRow: View {
         case "automatic", "pending": "Automatic"
         default: take.rendererID
         }
+    }
+
+    @ViewBuilder
+    private func qualityLabel(_ passes: Bool, good: String, bad: String, goodIcon: String, badIcon: String) -> some View {
+        Label(passes ? good : bad, systemImage: passes ? goodIcon : badIcon)
+            .foregroundStyle(passes ? .green : .orange)
     }
 
     private var statusIcon: String {
