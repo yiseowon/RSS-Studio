@@ -76,6 +76,7 @@ public struct ProjectArchive: Sendable {
             references += shot.layers.compactMap(\.source)
             references += shot.layers.compactMap(\.mask)
             references += shot.layers.compactMap(\.depth)
+            references += shot.layers.compactMap(\.imageEditRecipe?.reference)
             references += shot.xSheet.exposures.compactMap(\.drawing)
             references += shot.audioClips.map(\.source)
             for plan in shot.takes.compactMap(\.renderPlan) {

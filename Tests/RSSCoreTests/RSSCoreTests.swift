@@ -486,6 +486,24 @@ import Testing
     #expect(result.imageData == source)
 }
 
+@Test func imageEditRecipeSurvivesLayerPersistence() throws {
+    let reference = AssetReference(name: "Front", relativePath: "Assets/front.png")
+    let recipe = ImageEditRecipe(processorID: "qwen", model: "2511", prompt: "smile", steps: 12, guidance: 4, seed: 42, reference: reference)
+    let layer = Layer(name: "Edit", kind: .character, imageEditRecipe: recipe)
+    let restored = try JSONDecoder.rss.decode(Layer.self, from: JSONEncoder.rss.encode(layer))
+    #expect(restored.imageEditRecipe == recipe)
+}
+
+@Test func projectPackageRetainsImageEditRecipeReference() throws {
+    let reference = AssetReference(name: "Identity", relativePath: "Assets/identity.png")
+    let recipe = ImageEditRecipe(processorID: "qwen", model: "2511", prompt: "smile", steps: 12, guidance: 4, seed: 1, reference: reference)
+    var shot = Shot(name: "Recipe")
+    shot.layers = [Layer(name: "Edit", kind: .character, imageEditRecipe: recipe)]
+    let archive = ProjectArchive(project: RSSProject(name: "Recipe", shots: [shot]), assets: ["identity.png": Data("identity".utf8)])
+    let restored = try ProjectArchive(fileWrapper: archive.fileWrapper())
+    #expect(restored.assets["identity.png"] == Data("identity".utf8))
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)

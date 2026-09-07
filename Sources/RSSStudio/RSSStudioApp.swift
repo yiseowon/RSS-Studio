@@ -446,6 +446,14 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                if let recipe = shot.layers.first(where: { $0.id == selectedLayerID })?.imageEditRecipe {
+                    HStack {
+                        Label("Qwen · \(recipe.steps) steps · seed \(recipe.seed)", systemImage: "clock.arrow.circlepath")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Load Recipe") { loadRecipe(recipe) }
+                    }
+                    .padding(.horizontal, 8)
+                }
                 HStack {
                     TextField("AI edit instruction", text: $editPrompt).textFieldStyle(.roundedBorder)
                     Picker("Quality", selection: $editSteps) {
@@ -582,7 +590,9 @@ private struct LayerInspector: View {
                 let name = "\(UUID().uuidString)-qwen-edit.png"
                 assets[name] = result.imageData
                 let edited = AssetReference(name: "\(source.name) AI Edit", relativePath: "Assets/\(name)")
-                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .layer, mask: originalLayer.mask, approval: .generated)
+                let reference = editReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
+                let recipe = ImageEditRecipe(processorID: result.processorID, model: QwenImageEditRuntime.model, prompt: editPrompt, steps: editSteps, guidance: 4, seed: editSeed, reference: reference)
+                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .layer, mask: originalLayer.mask, approval: .generated, imageEditRecipe: recipe)
                 let currentIndex = shot.layers.firstIndex(where: { $0.id == layerID }) ?? 0
                 shot.layers.insert(layer, at: currentIndex)
                 selectedLayerID = layer.id
@@ -601,10 +611,17 @@ private struct LayerInspector: View {
         return (aligned(image.pixelsWide), aligned(image.pixelsHigh))
     }
 
-    private var approvedCharacterReferences: [(path: String, label: String)] {
+    private var approvedCharacterReferences: [(path: String, label: String, asset: AssetReference)] {
         characters.flatMap { character in
-            character.approvedReferences.map { ($0.relativePath, "\(character.name) · \($0.name)") }
+            character.approvedReferences.map { ($0.relativePath, "\(character.name) · \($0.name)", $0) }
         }
+    }
+
+    private func loadRecipe(_ recipe: ImageEditRecipe) {
+        editPrompt = recipe.prompt
+        editSteps = recipe.steps
+        editSeed = recipe.seed
+        editReferencePath = recipe.reference?.relativePath
     }
 
     private func duplicateLayer(_ id: UUID) {

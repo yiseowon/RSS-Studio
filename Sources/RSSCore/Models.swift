@@ -192,6 +192,26 @@ public enum LayerKind: String, Codable, CaseIterable, Sendable {
     case character, background, prop, effect, adjustment
 }
 
+public struct ImageEditRecipe: Codable, Hashable, Sendable {
+    public var processorID: String
+    public var model: String
+    public var prompt: String
+    public var steps: Int
+    public var guidance: Double
+    public var seed: Int
+    public var reference: AssetReference?
+
+    public init(processorID: String, model: String, prompt: String, steps: Int, guidance: Double, seed: Int, reference: AssetReference? = nil) {
+        self.processorID = processorID
+        self.model = model
+        self.prompt = prompt
+        self.steps = steps
+        self.guidance = guidance
+        self.seed = seed
+        self.reference = reference
+    }
+}
+
 public struct Layer: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -204,8 +224,9 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
     public var depth: AssetReference?
     public var maskPoints: [MaskPoint]
     public var approval: ReferenceApproval?
+    public var imageEditRecipe: ImageEditRecipe?
 
-    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil) {
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil, imageEditRecipe: ImageEditRecipe? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -217,9 +238,10 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         self.depth = depth
         self.maskPoints = maskPoints
         self.approval = approval
+        self.imageEditRecipe = imageEditRecipe
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval, imageEditRecipe }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -234,6 +256,7 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         depth = try values.decodeIfPresent(AssetReference.self, forKey: .depth)
         maskPoints = try values.decodeIfPresent([MaskPoint].self, forKey: .maskPoints) ?? []
         approval = try values.decodeIfPresent(ReferenceApproval.self, forKey: .approval)
+        imageEditRecipe = try values.decodeIfPresent(ImageEditRecipe.self, forKey: .imageEditRecipe)
     }
 }
 
