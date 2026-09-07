@@ -638,6 +638,29 @@ import Testing
     #expect(LTXVideoRenderer.steps(for: .high) == (12, 5))
 }
 
+@Test func styleAnalyzerBuildsReusableLocalProfile() throws {
+    let context = CIContext()
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let red = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 80, height: 120))
+    let blue = CIImage(color: CIColor(red: 0.1, green: 0.2, blue: 0.8)).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 90))
+    let data = [red, blue].compactMap { context.pngRepresentation(of: $0, format: .RGBA8, colorSpace: colorSpace) }
+
+    let profile = try StyleAnalyzer().analyze(data, name: "Series Look")
+    #expect(profile.name == "Series Look")
+    #expect(profile.referenceCount == 2)
+    #expect(!profile.palette.isEmpty)
+    #expect(profile.averageSaturation > 0.5)
+    #expect(profile.promptFragment.contains("Representative palette"))
+
+    var style = StyleBible(profile: profile)
+    let encoded = try JSONEncoder.rss.encode(style)
+    style = try JSONDecoder.rss.decode(StyleBible.self, from: encoded)
+    #expect(style.profile?.name == profile.name)
+    #expect(style.profile?.palette == profile.palette)
+    #expect(style.profile?.descriptors == profile.descriptors)
+    #expect(style.profile?.referenceCount == profile.referenceCount)
+}
+
 @Test func onlyHumanApprovedReferencesBecomeIdentityAnchors() {
     let generated = BibleReference(asset: AssetReference(name: "Draft", relativePath: "Assets/draft.png"), role: .front)
     let approved = BibleReference(asset: AssetReference(name: "Approved", relativePath: "Assets/approved.png"), role: .threeQuarter, approval: .approved)

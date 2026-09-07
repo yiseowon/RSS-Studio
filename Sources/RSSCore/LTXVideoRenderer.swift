@@ -143,6 +143,7 @@ public struct LTXVideoRenderer: ShotRenderer {
         }
         let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if !styleNotes.isEmpty { safeguards.append("Project style: \(styleNotes.joined(separator: "; ")).") }
+        if let profile = style.profile { safeguards.append(profile.promptFragment) }
         safeguards.append("Perform the PRIMARY ACTION exactly as directed: \(motion). Do not replace it with a different action.")
         safeguards.append("Every limb follows plausible anatomy. Keep hands, fingers, eyes, face, line work, colors, clothing details, and background stable without morphing, duplication, flicker, texture crawling, or frame-to-frame redesign.")
         safeguards.append("Silent visual shot without music, dialogue, or sound effects.")

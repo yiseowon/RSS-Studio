@@ -907,7 +907,8 @@ private struct LayerInspector: View {
         let productionStyle = "Japanese television anime production frame. Clean controlled line art with uniform line weight, flat colors, crisp shapes, restrained highlights, and simple two-step cel shading. Avoid glossy AI illustration rendering, airbrushed gradients, bloom, plastic skin, painterly texture, and excessive hair highlights."
         let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "; ")
         let projectStyle = styleNotes.isEmpty ? "" : "Project style requirements: \(styleNotes)."
-        let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(editPrompt)"
+        let analyzedStyle = style.profile?.promptFragment ?? ""
+        let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(analyzedStyle) \(editPrompt)"
         let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
         taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)

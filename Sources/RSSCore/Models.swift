@@ -164,6 +164,33 @@ public struct StyleDimension: Codable, Hashable, Sendable {
     }
 }
 
+public struct StyleProfile: Codable, Hashable, Sendable {
+    public var name: String
+    public var analyzedAt: Date
+    public var referenceCount: Int
+    public var palette: [String]
+    public var averageSaturation: Double
+    public var averageBrightness: Double
+    public var edgeDensity: Double
+    public var descriptors: [String]
+
+    public init(name: String = "Project Look", analyzedAt: Date = .now, referenceCount: Int, palette: [String], averageSaturation: Double, averageBrightness: Double, edgeDensity: Double, descriptors: [String]) {
+        self.name = name
+        self.analyzedAt = analyzedAt
+        self.referenceCount = referenceCount
+        self.palette = palette
+        self.averageSaturation = averageSaturation
+        self.averageBrightness = averageBrightness
+        self.edgeDensity = edgeDensity
+        self.descriptors = descriptors
+    }
+
+    public var promptFragment: String {
+        let colors = palette.prefix(6).joined(separator: ", ")
+        return "Approved project look: \(descriptors.joined(separator: ", ")). Representative palette: \(colors). Match the reference line density, color restraint, and cel-shading character."
+    }
+}
+
 public struct StyleBible: Codable, Hashable, Sendable {
     public var characterDesign: StyleDimension
     public var lineArt: StyleDimension
@@ -173,8 +200,9 @@ public struct StyleBible: Codable, Hashable, Sendable {
     public var lighting: StyleDimension
     public var motion: StyleDimension
     public var compositing: StyleDimension
+    public var profile: StyleProfile?
 
-    public init(characterDesign: StyleDimension = .init(), lineArt: StyleDimension = .init(), coloring: StyleDimension = .init(), shading: StyleDimension = .init(), backgroundArt: StyleDimension = .init(), lighting: StyleDimension = .init(), motion: StyleDimension = .init(), compositing: StyleDimension = .init()) {
+    public init(characterDesign: StyleDimension = .init(), lineArt: StyleDimension = .init(), coloring: StyleDimension = .init(), shading: StyleDimension = .init(), backgroundArt: StyleDimension = .init(), lighting: StyleDimension = .init(), motion: StyleDimension = .init(), compositing: StyleDimension = .init(), profile: StyleProfile? = nil) {
         self.characterDesign = characterDesign
         self.lineArt = lineArt
         self.coloring = coloring
@@ -183,6 +211,7 @@ public struct StyleBible: Codable, Hashable, Sendable {
         self.lighting = lighting
         self.motion = motion
         self.compositing = compositing
+        self.profile = profile
     }
 
     public var dimensions: [StyleDimension] { [characterDesign, lineArt, coloring, shading, backgroundArt, lighting, motion, compositing] }
