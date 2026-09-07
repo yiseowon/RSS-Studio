@@ -1,4 +1,7 @@
 import Foundation
+import CoreGraphics
+import CoreImage
+import ImageIO
 
 public struct ImageEditRequest: Sendable {
     public var sourceData: Data
@@ -73,7 +76,8 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
         let input = request.outputDirectory.appending(path: "input.png")
         let mask = request.outputDirectory.appending(path: "mask.png")
         let output = request.outputDirectory.appending(path: "edited.png")
-        try request.sourceData.write(to: input, options: .atomic)
+        let preparedSource = Self.preparedCanvas(from: request.sourceData, width: request.width, height: request.height) ?? request.sourceData
+        try preparedSource.write(to: input, options: .atomic)
         if let maskData = request.maskData { try maskData.write(to: mask, options: .atomic) }
 
         var arguments = ["generate", "--model", model, "--task", "edit", "--image", input.path, "--prompt", request.prompt, "--width", "\(request.width)", "--height", "\(request.height)", "--steps", "\(request.steps)", "--guidance", "\(request.guidance)", "--seed", "\(request.seed)", "--low-ram", "--no-progress", "--output", output.path]
@@ -95,6 +99,36 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
         }
         guard let data = try? Data(contentsOf: output) else { throw ImageEditError.missingResult }
         return ImageEditResult(processorID: id, imageData: data)
+    }
+
+    private static func preparedCanvas(from data: Data, width: Int, height: Int) -> Data? {
+        guard width > 0, height > 0,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        let fillScale = max(Double(width) / Double(image.width), Double(height) / Double(image.height))
+        let fillSize = CGSize(width: Double(image.width) * fillScale, height: Double(image.height) * fillScale)
+        let fillRect = CGRect(x: (Double(width) - fillSize.width) / 2, y: (Double(height) - fillSize.height) / 2, width: fillSize.width, height: fillSize.height)
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let background = CIImage(cgImage: image)
+            .transformed(by: CGAffineTransform(translationX: fillRect.minX, y: fillRect.minY).scaledBy(x: fillScale, y: fillScale))
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 28])
+            .cropped(to: target)
+        if let blurred = ciContext.createCGImage(background, from: target) {
+            context.draw(blurred, in: target)
+        }
+
+        let fitScale = min(Double(width) / Double(image.width), Double(height) / Double(image.height))
+        let fitSize = CGSize(width: Double(image.width) * fitScale, height: Double(image.height) * fitScale)
+        context.draw(image, in: CGRect(x: (Double(width) - fitSize.width) / 2, y: (Double(height) - fitSize.height) / 2, width: fitSize.width, height: fitSize.height))
+        guard let canvas = context.makeImage() else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, canvas, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
     }
 }
 
