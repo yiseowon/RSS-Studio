@@ -17,6 +17,18 @@ public struct VideoQualityReport: Codable, Hashable, Sendable {
 
     public var hasVisibleMotion: Bool { sampledFrames > 1 && averageFrameChange >= 0.006 && stillFrameRatio < 0.9 }
     public var hasFlickerRisk: Bool { brightnessJumpCount > max(1, sampledFrames / 8) }
+
+    public func hasVisibleMotion(for standard: TakeQualityStandard) -> Bool {
+        sampledFrames > 1 && averageFrameChange >= standard.minimumFrameChange && stillFrameRatio < standard.maximumStillRatio
+    }
+
+    public func hasFlickerRisk(for standard: TakeQualityStandard) -> Bool {
+        brightnessJumpCount > standard.maximumBrightnessJumps
+    }
+
+    public func passes(_ standard: TakeQualityStandard) -> Bool {
+        hasVisibleMotion(for: standard) && !hasFlickerRisk(for: standard)
+    }
 }
 
 public enum VideoQualityAnalyzerError: LocalizedError {

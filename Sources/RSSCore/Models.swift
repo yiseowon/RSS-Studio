@@ -529,6 +529,26 @@ public enum VideoGenerationQuality: String, Codable, CaseIterable, Sendable {
     case fast, balanced, high
 }
 
+public enum TakeQualityStandard: String, Codable, CaseIterable, Sendable {
+    case relaxed, standard, strict
+
+    public var displayName: String {
+        switch self { case .relaxed: "Flexible"; case .standard: "Production"; case .strict: "Strict" }
+    }
+
+    public var minimumFrameChange: Double {
+        switch self { case .relaxed: 0.003; case .standard: 0.006; case .strict: 0.012 }
+    }
+
+    public var maximumStillRatio: Double {
+        switch self { case .relaxed: 0.95; case .standard: 0.9; case .strict: 0.75 }
+    }
+
+    public var maximumBrightnessJumps: Int {
+        switch self { case .relaxed: 3; case .standard: 2; case .strict: 1 }
+    }
+}
+
 public enum PerformanceBeatKind: String, Codable, CaseIterable, Sendable {
     case blink, expression, gaze, gesture, secondaryMotion
 }
@@ -563,8 +583,9 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
     public var performanceBeats: [PerformanceBeat]
     public var takes: [Take]
     public var preferredRendererID: String?
+    public var qualityStandard: TakeQualityStandard
 
-    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, performanceBeats: [PerformanceBeat] = [], takes: [Take] = [], preferredRendererID: String? = nil) {
+    public init(id: UUID = UUID(), name: String, frameCount: Int = 48, layers: [Layer] = [], tracks: [Track] = [], xSheet: XSheet = .init(), constraints: [InteractionConstraint] = [], audioClips: [AudioClip] = [], dialogueCues: [DialogueCue] = [], motionPrompt: String = "", motionSeed: Int = 0, motionQuality: VideoGenerationQuality = .balanced, performanceBeats: [PerformanceBeat] = [], takes: [Take] = [], preferredRendererID: String? = nil, qualityStandard: TakeQualityStandard = .standard) {
         precondition(frameCount > 0)
         self.id = id
         self.name = name
@@ -581,9 +602,10 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         self.performanceBeats = performanceBeats
         self.takes = takes
         self.preferredRendererID = preferredRendererID
+        self.qualityStandard = qualityStandard
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, motionSeed, motionQuality, performanceBeats, takes, preferredRendererID }
+    private enum CodingKeys: String, CodingKey { case id, name, frameCount, layers, tracks, xSheet, constraints, audioClips, dialogueCues, motionPrompt, motionSeed, motionQuality, performanceBeats, takes, preferredRendererID, qualityStandard }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -602,6 +624,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         performanceBeats = try values.decodeIfPresent([PerformanceBeat].self, forKey: .performanceBeats) ?? []
         takes = try values.decodeIfPresent([Take].self, forKey: .takes) ?? []
         preferredRendererID = try values.decodeIfPresent(String.self, forKey: .preferredRendererID)
+        qualityStandard = try values.decodeIfPresent(TakeQualityStandard.self, forKey: .qualityStandard) ?? .standard
     }
 
     public mutating func promoteTake(_ id: UUID) {
@@ -651,7 +674,8 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             motionSeed: motionSeed,
             motionQuality: motionQuality,
             performanceBeats: performanceBeats.map { PerformanceBeat(frame: $0.frame, kind: $0.kind, instruction: $0.instruction) },
-            preferredRendererID: preferredRendererID
+            preferredRendererID: preferredRendererID,
+            qualityStandard: qualityStandard
         )
     }
 

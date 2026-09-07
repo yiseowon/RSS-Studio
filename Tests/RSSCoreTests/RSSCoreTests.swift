@@ -20,6 +20,20 @@ import Testing
         Array(repeating: 0.1, count: 16), Array(repeating: 0.9, count: 16)
     ])
     #expect(flicker.hasFlickerRisk)
+    let borderline = VideoQualityAnalyzer.analyze(luminanceSamples: [
+        Array(repeating: 0.4, count: 16), Array(repeating: 0.408, count: 16),
+        Array(repeating: 0.4, count: 16), Array(repeating: 0.408, count: 16)
+    ])
+    #expect(!borderline.passes(.strict))
+    #expect(borderline.passes(.relaxed))
+}
+
+@Test func legacyShotDefaultsToProductionQualityStandard() throws {
+    let shot = Shot(name: "SH010")
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(shot)) as? [String: Any])
+    object.removeValue(forKey: "qualityStandard")
+    let migrated = try JSONDecoder.rss.decode(Shot.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(migrated.qualityStandard == .standard)
 }
 
 @Test func projectRoundTripPreservesProductionData() throws {

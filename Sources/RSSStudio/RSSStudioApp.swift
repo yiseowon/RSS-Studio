@@ -751,6 +751,11 @@ private struct LayerInspector: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("1. Create Preview  →  2. Review motion  →  3. Create Final")
                             .font(.caption).foregroundStyle(.secondary)
+                        Picker("Quality Check", selection: $shot.qualityStandard) {
+                            ForEach(TakeQualityStandard.allCases, id: \.self) { standard in
+                                Text(standard.displayName).tag(standard)
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 5) {
                             readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
                             readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
@@ -792,9 +797,11 @@ private struct LayerInspector: View {
                             promote: { shot.promoteTake(shot.takes[index].id) },
                             retake: { retake(from: index) },
                             retry: { retake(from: index) },
+                            improve: { retake(from: index, applyingFixes: true) },
                             analyze: { analyzeTake(at: index) },
                             delete: { deleteTake(at: index) },
-                            isRetaking: isRetaking
+                            isRetaking: isRetaking,
+                            qualityStandard: shot.qualityStandard
                         )
                     }
                     }
@@ -1075,16 +1082,27 @@ private struct LayerInspector: View {
         shot.takes.remove(at: index)
     }
 
-    private func retake(from index: Int) {
+    private func retake(from index: Int, applyingFixes: Bool = false) {
         guard shot.takes.indices.contains(index),
-              let plan = shot.takes[index].renderPlan,
+              var plan = shot.takes[index].renderPlan,
               [.completed, .failed].contains(shot.takes[index].status) else { return }
         let parent = shot.takes[index]
+        if applyingFixes, let report = parent.qualityReport {
+            var fixes: [String] = []
+            if !report.hasVisibleMotion(for: shot.qualityStandard) {
+                fixes.append("Make the requested character action clearly visible throughout the shot, with natural secondary motion and at least one unmistakable pose change.")
+            }
+            if report.hasFlickerRisk(for: shot.qualityStandard) {
+                fixes.append("Keep exposure, lighting, colors, line art, and background completely stable between frames without flashes or texture crawling.")
+            }
+            plan.motionPrompt = ([plan.motionPrompt ?? ""] + fixes).filter { !$0.isEmpty }.joined(separator: " ")
+            if plan.motionQuality == .fast { plan.motionQuality = .balanced }
+        }
         let number = (shot.takes.map(\.number).max() ?? 0) + 1
         let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: plan, parentTakeID: parent.id)
         shot.takes.append(take)
         isRetaking = true
-        taskProgress = StudioTaskProgress(title: "Rendering Take \(number)", detail: "Recreating the saved render plan", startedAt: .now, expectedSeconds: 600)
+        taskProgress = StudioTaskProgress(title: "Rendering Take \(number)", detail: applyingFixes ? "Applying automatic quality fixes" : "Recreating the saved render plan", startedAt: .now, expectedSeconds: 600)
         Task {
             do {
                 let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -1454,9 +1472,11 @@ private struct TakeRow: View {
     let promote: () -> Void
     let retake: () -> Void
     let retry: () -> Void
+    let improve: () -> Void
     let analyze: () -> Void
     let delete: () -> Void
     let isRetaking: Bool
+    let qualityStandard: TakeQualityStandard
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1527,15 +1547,20 @@ private struct TakeRow: View {
             }
             if let report = take.qualityReport {
                 HStack(spacing: 12) {
-                    Label(report.hasVisibleMotion ? "Motion detected" : "Mostly still", systemImage: report.hasVisibleMotion ? "figure.walk.motion" : "pause.circle.fill")
-                        .foregroundStyle(report.hasVisibleMotion ? .green : .orange)
-                    Label(report.hasFlickerRisk ? "Flicker risk" : "Stable brightness", systemImage: report.hasFlickerRisk ? "bolt.trianglebadge.exclamationmark.fill" : "sun.max.fill")
-                        .foregroundStyle(report.hasFlickerRisk ? .orange : .secondary)
+                    Label(report.hasVisibleMotion(for: qualityStandard) ? "Motion detected" : "Mostly still", systemImage: report.hasVisibleMotion(for: qualityStandard) ? "figure.walk.motion" : "pause.circle.fill")
+                        .foregroundStyle(report.hasVisibleMotion(for: qualityStandard) ? .green : .orange)
+                    Label(report.hasFlickerRisk(for: qualityStandard) ? "Flicker risk" : "Stable brightness", systemImage: report.hasFlickerRisk(for: qualityStandard) ? "bolt.trianglebadge.exclamationmark.fill" : "sun.max.fill")
+                        .foregroundStyle(report.hasFlickerRisk(for: qualityStandard) ? .orange : .secondary)
                     Spacer()
                     Text("Still \(Int((report.stillFrameRatio * 100).rounded()))%")
                         .foregroundStyle(.secondary)
                 }
                 .font(.caption.weight(.medium))
+                if !report.passes(qualityStandard), take.renderPlan != nil {
+                    Button("Improve & Create New Take", systemImage: "wand.and.stars", action: improve)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isRetaking)
+                }
             }
             if take.parentTakeID != nil {
                 Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
