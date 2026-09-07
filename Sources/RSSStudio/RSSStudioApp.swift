@@ -399,6 +399,19 @@ private struct LayerInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+            if !shot.layers.contains(where: { $0.source != nil }) {
+                GroupBox("Start this Shot") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("1. Import an image  2. Choose a renderer  3. Render Preview  4. Review the Take")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Import First Image", systemImage: "photo.badge.plus") { isImporting = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(8)
+            }
             HStack {
                 TextField("Shot Name", text: $shot.name)
                     .textFieldStyle(.roundedBorder)
@@ -423,6 +436,12 @@ private struct LayerInspector: View {
             TextField("Motion prompt for video generation", text: $shot.motionPrompt)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 8)
+            HStack {
+                Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
+                Button("Import Audio", systemImage: "waveform.badge.plus") { isImportingAudio = true }
+                Button("Add Empty Layer", systemImage: "square.3.layers.3d") { addLayer() }
+            }
+            .padding(8)
             List(selection: $selectedLayerID) {
                 Section("Layers") {
                     ForEach($shot.layers) { $layer in
@@ -561,11 +580,7 @@ private struct LayerInspector: View {
         .toolbar {
             Button("Import Image", systemImage: "photo.badge.plus") { isImporting = true }
             Button("Import Audio", systemImage: "waveform.badge.plus") { isImportingAudio = true }
-            Button("Add Layer", systemImage: "square.3.layers.3d") {
-                let layer = Layer(name: "Layer \(shot.layers.count + 1)", kind: .character)
-                shot.layers.insert(layer, at: 0)
-                selectedLayerID = layer.id
-            }
+            Button("Add Layer", systemImage: "square.3.layers.3d") { addLayer() }
         }
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.image]) { result in
             do {
@@ -681,6 +696,12 @@ private struct LayerInspector: View {
 
     private func duplicateLayer(_ id: UUID) {
         selectedLayerID = shot.duplicateLayer(id)
+    }
+
+    private func addLayer() {
+        let layer = Layer(name: "Layer \(shot.layers.count + 1)", kind: .character)
+        shot.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
     }
 
     private func deleteLayer(_ id: UUID) {
