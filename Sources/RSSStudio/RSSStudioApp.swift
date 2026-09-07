@@ -19,6 +19,7 @@ private struct StudioTaskProgress: Equatable {
     let detail: String
     let startedAt: Date
     let expectedSeconds: TimeInterval
+    var fraction: Double? = nil
 }
 
 @main
@@ -356,14 +357,18 @@ private struct EditorView: View {
                     await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
                 }
                 let output = try renderDirectory(projectID: requestProject.id, shotID: shotID)
-                let request = RenderRequest(project: requestProject, shotID: shotID, quality: quality, outputDirectory: output, assets: assets)
+                let request = RenderRequest(project: requestProject, shotID: shotID, quality: quality, outputDirectory: output, assets: assets) { progress in
+                    Task { @MainActor in
+                        activeTask = StudioTaskProgress(title: "Rendering \(requestProject.shots[shotIndex].name)", detail: progress.stage, startedAt: renderStartedAt ?? .now, expectedSeconds: quality == .preview ? 600 : 1_200, fraction: progress.fraction)
+                    }
+                }
                 let plan = try RenderPlanCompiler().compile(request)
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
                     project.shots[currentShot].takes[takeIndex].renderPlan = plan
                 }
                 let result = try await ShotEngine(router: router).render(request)
-                activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
+                activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
                 let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
@@ -476,14 +481,14 @@ private struct StudioTaskProgressView: View {
     var body: some View {
         SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = max(0, context.date.timeIntervalSince(task.startedAt))
-            let progress = min(elapsed / max(task.expectedSeconds, 1), 0.95)
+            let progress = task.fraction ?? min(elapsed / max(task.expectedSeconds, 1), 0.95)
             let remaining = max(0, Int(task.expectedSeconds - elapsed))
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Label(task.title, systemImage: "gearshape.2.fill")
                         .font(.callout.weight(.semibold))
                     Spacer()
-                    Text("about \(Self.duration(remaining)) left")
+                    Text(task.fraction == nil ? "about \(Self.duration(remaining)) left" : "\(Int((progress * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -913,7 +918,12 @@ private struct LayerInspector: View {
         let projectStyle = styleNotes.isEmpty ? "" : "Project style requirements: \(styleNotes)."
         let analyzedStyle = style.profile?.promptFragment ?? ""
         let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(analyzedStyle) \(editPrompt)"
-        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let taskStart = Date.now
+        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { progress in
+            Task { @MainActor in
+                taskProgress = StudioTaskProgress(title: "Generating shot image", detail: progress.stage, startedAt: taskStart, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900, fraction: progress.fraction)
+            }
+        }
         isAIEditing = true
         taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)
         Task {
@@ -1089,9 +1099,15 @@ private struct LayerInspector: View {
                     await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
                 }
                 let rendererID = ["pending", "automatic"].contains(parent.rendererID) ? nil : parent.rendererID
-                let request = RenderRequest(plan: plan, rendererID: rendererID, outputDirectory: output, assets: assets)
+                var request = RenderRequest(plan: plan, rendererID: rendererID, outputDirectory: output, assets: assets)
+                let taskStart = Date.now
+                request.progress = { progress in
+                    Task { @MainActor in
+                        taskProgress = StudioTaskProgress(title: "Rendering Take \(number)", detail: progress.stage, startedAt: taskStart, expectedSeconds: 600, fraction: progress.fraction)
+                    }
+                }
                 let result = try await ShotEngine(router: router).render(request)
-                taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
+                taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
                 let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[resultIndex].rendererID = result.rendererID

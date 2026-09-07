@@ -14,8 +14,9 @@ public struct ImageEditRequest: Sendable {
     public var guidance: Double
     public var seed: Int
     public var outputDirectory: URL
+    public var progress: (@Sendable (RenderProgress) -> Void)?
 
-    public init(sourceData: Data, referenceData: [Data] = [], maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL) {
+    public init(sourceData: Data, referenceData: [Data] = [], maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL, progress: (@Sendable (RenderProgress) -> Void)? = nil) {
         self.sourceData = sourceData
         self.referenceData = referenceData
         self.maskData = maskData
@@ -26,6 +27,7 @@ public struct ImageEditRequest: Sendable {
         self.guidance = guidance
         self.seed = seed
         self.outputDirectory = outputDirectory
+        self.progress = progress
     }
 }
 
@@ -71,6 +73,7 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
     }
 
     private func run(_ request: ImageEditRequest) throws -> ImageEditResult {
+        request.progress?(.init(0.03, "Preparing source and references"))
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else { throw ImageEditError.executableNotFound(executableURL.path) }
         try FileManager.default.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
         let input = request.outputDirectory.appending(path: "input.png")
@@ -87,6 +90,7 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
             arguments += ["--image", reference.path]
         }
         if request.maskData != nil { arguments += ["--mask-path", mask.path] }
+        request.progress?(.init(0.12, "Generating image with Qwen"))
         let process = Process()
         let errors = Pipe()
         process.executableURL = executableURL
@@ -97,6 +101,7 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
         guard process.terminationStatus == 0 else {
             throw ImageEditError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
         }
+        request.progress?(.init(0.94, "Loading generated image"))
         guard let data = try? Data(contentsOf: output) else { throw ImageEditError.missingResult }
         return ImageEditResult(processorID: id, imageData: data)
     }

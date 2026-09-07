@@ -2,6 +2,15 @@ import Foundation
 
 public enum RenderQuality: String, Codable, Sendable { case preview, final }
 
+public struct RenderProgress: Sendable {
+    public var fraction: Double
+    public var stage: String
+    public init(_ fraction: Double, _ stage: String) {
+        self.fraction = min(max(fraction, 0), 1)
+        self.stage = stage
+    }
+}
+
 public enum LayerRenderMode: String, Codable, Sendable {
     case restoreOriginalPixels
     case reuseApprovedLayer
@@ -100,13 +109,15 @@ public struct RenderRequest: Sendable {
     public var quality: RenderQuality
     public var outputDirectory: URL
     public var assets: [String: Data]
+    public var progress: (@Sendable (RenderProgress) -> Void)?
 
-    public init(project: RSSProject, shotID: UUID, quality: RenderQuality, outputDirectory: URL, assets: [String: Data] = [:]) {
+    public init(project: RSSProject, shotID: UUID, quality: RenderQuality, outputDirectory: URL, assets: [String: Data] = [:], progress: (@Sendable (RenderProgress) -> Void)? = nil) {
         self.project = project
         self.shotID = shotID
         self.quality = quality
         self.outputDirectory = outputDirectory
         self.assets = assets
+        self.progress = progress
     }
 
     public init(plan: RenderPlan, rendererID: String? = nil, outputDirectory: URL, assets: [String: Data] = [:]) {

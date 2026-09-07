@@ -75,6 +75,7 @@ public struct LTXVideoRenderer: ShotRenderer {
     private func run(_ request: RenderRequest) throws -> RenderResult {
         let clock = ContinuousClock()
         let started = clock.now
+        request.progress?(.init(0.03, "Preparing source frame"))
         guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else { throw RenderError.shotNotFound(request.shotID) }
         guard !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LTXRenderError.emptyPrompt }
         guard let source = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source, let data = request.data(for: source) else { throw LTXRenderError.missingSource }
@@ -88,9 +89,11 @@ public struct LTXVideoRenderer: ShotRenderer {
         let preview = request.quality == .preview
         let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 288) : (1024, 576)) : (preview ? (288, 512) : (576, 1024))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
+        request.progress?(.init(0.12, "Generating motion with LTX 2.5"))
         let prompt = Self.composedPrompt(for: shot, style: request.project.style)
         let steps = Self.steps(for: shot.motionQuality)
         try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path])
+        request.progress?(.init(0.86, preview ? "Encoding preview movie" : "Upscaling and encoding final movie"))
         let duration = Double(targetFrames) / request.project.frameRate.value
         var finish = ["-y", "-i", raw.path, "-t", "\(duration)"]
         if !preview {
@@ -99,6 +102,7 @@ public struct LTXVideoRenderer: ShotRenderer {
         }
         finish += ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path]
         try execute(runtime.ffmpegURL, finish)
+        request.progress?(.init(0.96, "Finalizing Take"))
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
         return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
     }
