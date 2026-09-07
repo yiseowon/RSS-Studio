@@ -352,6 +352,9 @@ private struct LayerInspector: View {
     @State private var isRetaking = false
     @State private var editPrompt = ""
     @State private var isAIEditing = false
+    @State private var editSteps = 12
+    @State private var editSeed = 0
+    @State private var editReferencePath: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -445,6 +448,21 @@ private struct LayerInspector: View {
                 }
                 HStack {
                     TextField("AI edit instruction", text: $editPrompt).textFieldStyle(.roundedBorder)
+                    Picker("Quality", selection: $editSteps) {
+                        Text("Draft").tag(4)
+                        Text("Balanced").tag(12)
+                        Text("Final").tag(20)
+                    }
+                    .frame(width: 105)
+                    Picker("Identity Reference", selection: $editReferencePath) {
+                        Text("No Reference").tag(String?.none)
+                        ForEach(approvedCharacterReferences, id: \.path) { reference in
+                            Text(reference.label).tag(Optional(reference.path))
+                        }
+                    }
+                    .frame(width: 150)
+                    TextField("Seed", value: $editSeed, format: .number)
+                        .textFieldStyle(.roundedBorder).frame(width: 70)
                     Button("Edit with Qwen", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
                         .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
                     if isAIEditing { ProgressView().controlSize(.small) }
@@ -554,7 +572,9 @@ private struct LayerInspector: View {
         let originalLayer = shot.layers[index]
         let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
         let dimensions = editDimensions(for: sourceData)
-        let request = ImageEditRequest(sourceData: sourceData, maskData: mask, prompt: editPrompt, width: dimensions.width, height: dimensions.height, steps: 20, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let referenceData = editReferencePath.flatMap { assets[URL(filePath: $0).lastPathComponent] }.map { [$0] } ?? []
+        let prompt = referenceData.isEmpty ? editPrompt : "Use image 2 as the exact character identity reference. \(editPrompt)"
+        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         isAIEditing = true
         Task {
             do {
@@ -579,6 +599,12 @@ private struct LayerInspector: View {
         let scale = min(1024 / Double(max(image.pixelsWide, image.pixelsHigh)), 1)
         func aligned(_ value: Int) -> Int { max(16, Int((Double(value) * scale / 16).rounded()) * 16) }
         return (aligned(image.pixelsWide), aligned(image.pixelsHigh))
+    }
+
+    private var approvedCharacterReferences: [(path: String, label: String)] {
+        characters.flatMap { character in
+            character.approvedReferences.map { ($0.relativePath, "\(character.name) · \($0.name)") }
+        }
     }
 
     private func duplicateLayer(_ id: UUID) {

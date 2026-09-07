@@ -465,20 +465,22 @@ import Testing
     #!/bin/sh
     input=""
     output=""
+    count=0
     while [ "$#" -gt 0 ]; do
       case "$1" in
-        --image) input="$2"; shift 2 ;;
+        --image) count=$((count + 1)); [ -z "$input" ] && input="$2"; shift 2 ;;
         --output) output="$2"; shift 2 ;;
         *) shift ;;
       esac
     done
+    [ "$count" -eq 2 ] || exit 9
     cp "$input" "$output"
     """
     try Data(script.utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     defer { try? FileManager.default.removeItem(at: root) }
     let source = Data("image".utf8)
-    let request = ImageEditRequest(sourceData: source, prompt: "change expression", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
+    let request = ImageEditRequest(sourceData: source, referenceData: [Data("reference".utf8)], prompt: "change expression", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
 
     let result = try await QwenImageEditMLXProcessor(executableURL: executable).edit(request)
     #expect(result.imageData == source)

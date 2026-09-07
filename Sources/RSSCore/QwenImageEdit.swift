@@ -2,6 +2,7 @@ import Foundation
 
 public struct ImageEditRequest: Sendable {
     public var sourceData: Data
+    public var referenceData: [Data]
     public var maskData: Data?
     public var prompt: String
     public var width: Int
@@ -11,8 +12,9 @@ public struct ImageEditRequest: Sendable {
     public var seed: Int
     public var outputDirectory: URL
 
-    public init(sourceData: Data, maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL) {
+    public init(sourceData: Data, referenceData: [Data] = [], maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL) {
         self.sourceData = sourceData
+        self.referenceData = referenceData
         self.maskData = maskData
         self.prompt = prompt
         self.width = width
@@ -75,6 +77,11 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
         if let maskData = request.maskData { try maskData.write(to: mask, options: .atomic) }
 
         var arguments = ["generate", "--model", model, "--task", "edit", "--image", input.path, "--prompt", request.prompt, "--width", "\(request.width)", "--height", "\(request.height)", "--steps", "\(request.steps)", "--guidance", "\(request.guidance)", "--seed", "\(request.seed)", "--low-ram", "--no-progress", "--output", output.path]
+        for (index, data) in request.referenceData.enumerated() {
+            let reference = request.outputDirectory.appending(path: "reference-\(index + 1).png")
+            try data.write(to: reference, options: .atomic)
+            arguments += ["--image", reference.path]
+        }
         if request.maskData != nil { arguments += ["--mask-path", mask.path] }
         let process = Process()
         let errors = Pipe()
