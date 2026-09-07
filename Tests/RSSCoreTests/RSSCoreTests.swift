@@ -5,6 +5,23 @@ import CoreImage
 import Testing
 @testable import RSSCore
 
+@Test func videoQualityAnalysisDistinguishesStillMotionAndFlicker() {
+    let still = VideoQualityAnalyzer.analyze(luminanceSamples: Array(repeating: Array(repeating: 0.4, count: 16), count: 5))
+    #expect(!still.hasVisibleMotion)
+    #expect(still.stillFrameRatio == 1)
+
+    let moving = VideoQualityAnalyzer.analyze(luminanceSamples: (0..<5).map { frame in
+        (0..<16).map { pixel in pixel % 4 == frame % 4 ? 0.9 : 0.1 }
+    })
+    #expect(moving.hasVisibleMotion)
+
+    let flicker = VideoQualityAnalyzer.analyze(luminanceSamples: [
+        Array(repeating: 0.1, count: 16), Array(repeating: 0.9, count: 16),
+        Array(repeating: 0.1, count: 16), Array(repeating: 0.9, count: 16)
+    ])
+    #expect(flicker.hasFlickerRisk)
+}
+
 @Test func projectRoundTripPreservesProductionData() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let url = root.appending(path: "sample.rssproject")
@@ -177,6 +194,9 @@ import Testing
     #expect((attributes[.size] as? Int ?? 0) > 0)
     let duration = try await AVURLAsset(url: result.outputURL).load(.duration)
     #expect(abs(duration.seconds - 2) < 0.01)
+    let report = try await VideoQualityAnalyzer().analyze(result.outputURL)
+    #expect(!report.hasVisibleMotion)
+    #expect(report.stillFrameRatio == 1)
 }
 
 @Test func metalCompositorMixesShotAudioIntoTake() async throws {

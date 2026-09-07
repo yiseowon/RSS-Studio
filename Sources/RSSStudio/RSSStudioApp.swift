@@ -363,11 +363,14 @@ private struct EditorView: View {
                     project.shots[currentShot].takes[takeIndex].renderPlan = plan
                 }
                 let result = try await ShotEngine(router: router).render(request)
+                activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
+                let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
                     project.shots[currentShot].takes[takeIndex].rendererID = result.rendererID
                     project.shots[currentShot].takes[takeIndex].status = .completed
                     project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
+                    project.shots[currentShot].takes[takeIndex].qualityReport = report
                     selectedTakeID = take.id
                     if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
                     renderStatus = "Take \(takeNumber) complete"
@@ -784,6 +787,7 @@ private struct LayerInspector: View {
                             promote: { shot.promoteTake(shot.takes[index].id) },
                             retake: { retake(from: index) },
                             retry: { retake(from: index) },
+                            analyze: { analyzeTake(at: index) },
                             delete: { deleteTake(at: index) },
                             isRetaking: isRetaking
                         )
@@ -1087,10 +1091,13 @@ private struct LayerInspector: View {
                 let rendererID = ["pending", "automatic"].contains(parent.rendererID) ? nil : parent.rendererID
                 let request = RenderRequest(plan: plan, rendererID: rendererID, outputDirectory: output, assets: assets)
                 let result = try await ShotEngine(router: router).render(request)
+                taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
+                let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[resultIndex].rendererID = result.rendererID
                     shot.takes[resultIndex].status = .completed
                     shot.takes[resultIndex].outputRelativePath = result.outputURL.path
+                    shot.takes[resultIndex].qualityReport = report
                 }
             } catch {
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -1107,6 +1114,19 @@ private struct LayerInspector: View {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers.remove(at: index)
         selectedLayerID = nil
+    }
+
+    private func analyzeTake(at index: Int) {
+        guard shot.takes.indices.contains(index), let path = shot.takes[index].outputRelativePath, isPlayableMovie(path) else { return }
+        let takeID = shot.takes[index].id
+        taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
+        Task {
+            do {
+                let report = try await VideoQualityAnalyzer().analyze(URL(filePath: path))
+                if let current = shot.takes.firstIndex(where: { $0.id == takeID }) { shot.takes[current].qualityReport = report }
+            } catch { importError = error.localizedDescription }
+            taskProgress = nil
+        }
     }
 }
 
@@ -1418,6 +1438,7 @@ private struct TakeRow: View {
     let promote: () -> Void
     let retake: () -> Void
     let retry: () -> Void
+    let analyze: () -> Void
     let delete: () -> Void
     let isRetaking: Bool
 
@@ -1462,6 +1483,7 @@ private struct TakeRow: View {
                             .disabled(take.isPromoted)
                         Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
                             .disabled(take.renderPlan == nil || isRetaking)
+                        Button("Analyze Motion", systemImage: "waveform.path.ecg", action: analyze)
                     }
                     Divider()
                     Button("Delete Take", systemImage: "trash", role: .destructive, action: delete)
@@ -1486,6 +1508,18 @@ private struct TakeRow: View {
             } else if take.rendererID == "local.ltx-2.5-mlx", take.status == .completed {
                 Label("Generated motion Take", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(.green)
+            }
+            if let report = take.qualityReport {
+                HStack(spacing: 12) {
+                    Label(report.hasVisibleMotion ? "Motion detected" : "Mostly still", systemImage: report.hasVisibleMotion ? "figure.walk.motion" : "pause.circle.fill")
+                        .foregroundStyle(report.hasVisibleMotion ? .green : .orange)
+                    Label(report.hasFlickerRisk ? "Flicker risk" : "Stable brightness", systemImage: report.hasFlickerRisk ? "bolt.trianglebadge.exclamationmark.fill" : "sun.max.fill")
+                        .foregroundStyle(report.hasFlickerRisk ? .orange : .secondary)
+                    Spacer()
+                    Text("Still \(Int((report.stillFrameRatio * 100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.medium))
             }
             if take.parentTakeID != nil {
                 Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
