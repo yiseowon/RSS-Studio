@@ -798,6 +798,7 @@ private struct LayerInspector: View {
                             retake: { retake(from: index) },
                             retry: { retake(from: index) },
                             improve: { retake(from: index, applyingFixes: true) },
+                            patch: { retakeRange(from: index) },
                             analyze: { analyzeTake(at: index) },
                             delete: { deleteTake(at: index) },
                             isRetaking: isRetaking,
@@ -1169,6 +1170,79 @@ private struct LayerInspector: View {
             taskProgress = nil
         }
     }
+
+    private func retakeRange(from index: Int) {
+        guard shot.takes.indices.contains(index),
+              let originalPath = shot.takes[index].outputRelativePath,
+              isPlayableMovie(originalPath),
+              let fullPlan = shot.takes[index].renderPlan else { return }
+        let parent = shot.takes[index]
+        let range = FrameRange(start: playhead, end: min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1))
+        let number = (shot.takes.map(\.number).max() ?? 0) + 1
+        let take = Take(number: number, rendererID: parent.rendererID, status: .rendering, renderPlan: fullPlan, parentTakeID: parent.id, patchedRange: range)
+        shot.takes.append(take)
+        isRetaking = true
+        taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: "Extracting frame \(range.start + 1)", startedAt: .now, expectedSeconds: 600, fraction: 0.02)
+        Task {
+            do {
+                let patcher = VideoRangePatcher()
+                let startFrame = try await patcher.framePNG(from: URL(filePath: originalPath), atFrame: range.start, frameRate: frameRate)
+                var segmentPlan = fullPlan
+                segmentPlan.frameCount = range.frameCount
+                segmentPlan.audioClips = []
+                segmentPlan.dialogueCues = []
+                segmentPlan.constraints = []
+                segmentPlan.xSheet = .init()
+                segmentPlan.performanceBeats = (segmentPlan.performanceBeats ?? []).compactMap { beat in
+                    guard range.start...range.end ~= beat.frame else { return nil }
+                    return PerformanceBeat(frame: beat.frame - range.start, kind: beat.kind, instruction: beat.instruction)
+                }
+                segmentPlan.tracks = segmentPlan.tracks.map { track in
+                    var shifted = track
+                    shifted.keyframes = track.keyframes.filter { range.start...range.end ~= $0.frame }.map { keyframe in
+                        var keyframe = keyframe
+                        keyframe.frame -= range.start
+                        return keyframe
+                    }
+                    return shifted
+                }.filter { !$0.keyframes.isEmpty }
+                segmentPlan.motionPrompt = "\(segmentPlan.motionPrompt ?? "") Start seamlessly from the supplied first frame and animate only this short replacement interval. Preserve continuity at both edit boundaries."
+                var segmentAssets = assets
+                guard let source = segmentPlan.layers.first(where: { $0.source != nil })?.source else { throw LTXRenderError.missingSource }
+                segmentAssets[URL(filePath: source.relativePath).lastPathComponent] = startFrame
+
+                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let output = support.appending(path: "RSS Studio/Renders/\(fullPlan.projectID)/\(fullPlan.shotID)", directoryHint: .isDirectory)
+                let router = RenderRouter()
+                let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
+                if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
+                var request = RenderRequest(plan: segmentPlan, rendererID: parent.rendererID == "local.ltx-2.5-mlx" ? parent.rendererID : nil, outputDirectory: output, assets: segmentAssets)
+                let started = Date.now
+                request.progress = { progress in
+                    Task { @MainActor in
+                        taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: progress.stage, startedAt: started, expectedSeconds: 600, fraction: progress.fraction * 0.85)
+                    }
+                }
+                let segment = try await ShotEngine(router: router).render(request)
+                taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: "Joining replacement to original Take", startedAt: started, expectedSeconds: 600, fraction: 0.9)
+                let patchedURL = output.appending(path: "partial-take-\(take.id).mov")
+                try await patcher.replacing(range, in: URL(filePath: originalPath), with: segment.outputURL, frameRate: frameRate, outputURL: patchedURL)
+                let report = try? await VideoQualityAnalyzer().analyze(patchedURL)
+                if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
+                    shot.takes[current].status = .completed
+                    shot.takes[current].outputRelativePath = patchedURL.path
+                    shot.takes[current].qualityReport = report
+                }
+            } catch {
+                if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
+                    shot.takes[current].status = .failed
+                    shot.takes[current].notes = error.localizedDescription
+                }
+            }
+            isRetaking = false
+            taskProgress = nil
+        }
+    }
 }
 
 private struct PerformanceBeatEditor: View {
@@ -1480,6 +1554,7 @@ private struct TakeRow: View {
     let retake: () -> Void
     let retry: () -> Void
     let improve: () -> Void
+    let patch: () -> Void
     let analyze: () -> Void
     let delete: () -> Void
     let isRetaking: Bool
@@ -1526,6 +1601,8 @@ private struct TakeRow: View {
                         Button("Use as Selected Take", systemImage: "star", action: promote)
                             .disabled(take.isPromoted)
                         Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
+                            .disabled(take.renderPlan == nil || isRetaking)
+                        Button("Retake 2s from Playhead", systemImage: "timeline.selection", action: patch)
                             .disabled(take.renderPlan == nil || isRetaking)
                         Button("Analyze Motion", systemImage: "waveform.path.ecg", action: analyze)
                     }
@@ -1579,6 +1656,10 @@ private struct TakeRow: View {
             }
             if take.parentTakeID != nil {
                 Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let range = take.patchedRange {
+                Label("Replaced F\(range.start + 1)–F\(range.end + 1)", systemImage: "timeline.selection")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

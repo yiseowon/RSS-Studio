@@ -492,8 +492,9 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
     public var renderPlan: RenderPlan?
     public var parentTakeID: UUID?
     public var qualityReport: VideoQualityReport?
+    public var patchedRange: FrameRange?
 
-    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil, parentTakeID: UUID? = nil, qualityReport: VideoQualityReport? = nil) {
+    public init(id: UUID = UUID(), number: Int, rendererID: String, createdAt: Date = .now, status: Status = .queued, outputRelativePath: String? = nil, notes: String = "", isPromoted: Bool = false, renderPlan: RenderPlan? = nil, parentTakeID: UUID? = nil, qualityReport: VideoQualityReport? = nil, patchedRange: FrameRange? = nil) {
         self.id = id
         self.number = number
         self.rendererID = rendererID
@@ -505,9 +506,10 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         self.renderPlan = renderPlan
         self.parentTakeID = parentTakeID
         self.qualityReport = qualityReport
+        self.patchedRange = patchedRange
     }
 
-    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan, parentTakeID, qualityReport }
+    private enum CodingKeys: String, CodingKey { case id, number, rendererID, createdAt, status, outputRelativePath, notes, isPromoted, renderPlan, parentTakeID, qualityReport, patchedRange }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -522,6 +524,7 @@ public struct Take: Codable, Hashable, Sendable, Identifiable {
         renderPlan = try values.decodeIfPresent(RenderPlan.self, forKey: .renderPlan)
         parentTakeID = try values.decodeIfPresent(UUID.self, forKey: .parentTakeID)
         qualityReport = try values.decodeIfPresent(VideoQualityReport.self, forKey: .qualityReport)
+        patchedRange = try values.decodeIfPresent(FrameRange.self, forKey: .patchedRange)
     }
 }
 

@@ -150,6 +150,12 @@ import Testing
     #expect(decoded.renderPlan?.layers.map(\.mode) == [.regenerateWithIdentity, .restoreOriginalPixels])
 }
 
+@Test func takePersistsPartialRetakeRange() throws {
+    let take = Take(number: 2, rendererID: "local.ltx-2.5-mlx", parentTakeID: UUID(), patchedRange: FrameRange(start: 24, end: 71))
+    let decoded = try JSONDecoder.rss.decode(Take.self, from: JSONEncoder.rss.encode(take))
+    #expect(decoded.patchedRange == FrameRange(start: 24, end: 71))
+}
+
 @Test func frozenRenderPlanReconstructsEquivalentRetakeRequest() throws {
     var project = RSSProject.starter
     project.shots[0].layers[0].opacity = 0.42
@@ -228,6 +234,20 @@ import Testing
     let report = try await VideoQualityAnalyzer().analyze(result.outputURL)
     #expect(!report.hasVisibleMotion)
     #expect(report.stillFrameRatio == 1)
+
+    let extracted = try await VideoRangePatcher().framePNG(from: result.outputURL, atFrame: 1, frameRate: FrameRate(1))
+    #expect(!extracted.isEmpty)
+
+    let blueImage = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let bluePNG = CIContext().pngRepresentation(of: blueImage, format: .RGBA8, colorSpace: colorSpace)!
+    let blueReference = AssetReference(name: "Blue", relativePath: "Assets/blue.png")
+    let replacementShot = Shot(name: "Patch", frameCount: 1, layers: [Layer(name: "Blue", kind: .background, source: blueReference)])
+    let replacementProject = RSSProject(name: "Patch", canvas: Canvas(width: 64, height: 64), frameRate: FrameRate(1), shots: [replacementShot])
+    let replacement = try await MetalCompositorRenderer().render(RenderRequest(project: replacementProject, shotID: replacementShot.id, quality: .preview, outputDirectory: output.appending(path: "replacement"), assets: ["blue.png": bluePNG]))
+    let patched = output.appending(path: "patched.mov")
+    try await VideoRangePatcher().replacing(FrameRange(start: 1, end: 1), in: result.outputURL, with: replacement.outputURL, frameRate: FrameRate(1), outputURL: patched)
+    let patchedDuration = try await AVURLAsset(url: patched).load(.duration)
+    #expect(abs(patchedDuration.seconds - 2) < 0.05)
 }
 
 @Test func metalCompositorMixesShotAudioIntoTake() async throws {
