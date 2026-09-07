@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension UTType {
-    static let rssProject = UTType(filenameExtension: "rssproject", conformingTo: .package)!
+    static let rssProject = UTType(exportedAs: "dev.rssstudio.project", conformingTo: .package)
 }
 
 struct RSSProjectDocument: FileDocument {
