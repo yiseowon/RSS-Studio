@@ -152,10 +152,10 @@ private struct EditorView: View {
                     .disabled(selectedShotIndex == nil || viewerMode != .edit)
                     .help(isPlaying ? "Stop timeline playback" : "Play the shot timeline")
                 Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
-                    .disabled(selectedShotIndex == nil || isRendering)
+                    .disabled(selectedShotIndex == nil || isRendering || selectedShotIndex.map { project.shots[$0].motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false)
                     .help("Create a fast preview Take")
                 Button("Final", systemImage: "film") { render(.final) }
-                    .disabled(selectedShotIndex == nil || isRendering)
+                    .disabled(selectedShotIndex == nil || isRendering || selectedShotIndex.map { project.shots[$0].motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false)
                     .help("Create a high-quality final Take")
                 if isRendering {
                     Button("Cancel Render", systemImage: "xmark.circle", role: .destructive) { cancelRender() }
@@ -546,29 +546,31 @@ private struct LayerInspector: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("Shot Settings", systemImage: "slider.horizontal.3")
+                    Label("Shot", systemImage: "film")
                         .font(.headline)
                     Spacer()
                     Text("1920 × 1080 · \(Int(frameRate.value)) fps")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
                     TextField("Shot Name", text: $shot.name)
                         .textFieldStyle(.roundedBorder)
-                    Stepper("\(shot.frameCount) frames · \(Double(shot.frameCount) / frameRate.value, format: .number.precision(.fractionLength(1)))s", value: Binding(
-                        get: { shot.frameCount },
-                        set: { frames in
-                            shot.resize(to: frames)
-                            playhead = min(playhead, frames - 1)
+                    Picker("Duration", selection: Binding(
+                        get: { Int((Double(shot.frameCount) / frameRate.value).rounded()) },
+                        set: { seconds in
+                            shot.resize(to: Int(Double(seconds) * frameRate.value))
+                            playhead = min(playhead, shot.frameCount - 1)
+                        })) {
+                            ForEach(2...10, id: \.self) { Text("\($0)s").tag($0) }
                         }
-                    ), in: Int(ceil(2 * frameRate.value))...Int(floor(10 * frameRate.value)))
-                    .monospacedDigit()
+                        .labelsHidden()
+                        .frame(width: 74)
                 }
+                Text("\(shot.frameCount) frames")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 14).padding(.vertical, 10)
             if inspectorTab == .motion {
             Picker("Renderer", selection: $shot.preferredRendererID) {
                 Text("Automatic").tag(String?.none)
@@ -745,7 +747,7 @@ private struct LayerInspector: View {
                             Button("Create Final", systemImage: "film", action: renderFinal)
                             Spacer()
                         }
-                        .disabled(isRendering)
+                        .disabled(isRendering || shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Text(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                              ? "Add a Direction in Motion before rendering animation."
                              : "Animation renderer ready: \(shot.preferredRendererID == nil ? "Automatic · prefers LTX" : shot.preferredRendererID!)")
@@ -760,7 +762,8 @@ private struct LayerInspector: View {
                     ContentUnavailableView("No Takes Yet", systemImage: "film", description: Text("Render a preview to create the first Take."))
                         .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
-                    List(Array(shot.takes.indices.reversed()), id: \.self) { index in
+                    LazyVStack(spacing: 8) {
+                    ForEach(Array(shot.takes.indices.reversed()), id: \.self) { index in
                         TakeRow(
                             take: $shot.takes[index],
                             isSelected: selectedTakeID == shot.takes[index].id,
@@ -779,7 +782,8 @@ private struct LayerInspector: View {
                             isRetaking: isRetaking
                         )
                     }
-                    .frame(minHeight: 220)
+                    }
+                    .padding(.horizontal, 8)
                 }
             }
             }
@@ -1353,32 +1357,56 @@ private struct TakeRow: View {
     let isRetaking: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Take \(take.number)", systemImage: isSelected ? "play.circle.fill" : take.isPromoted ? "star.fill" : statusIcon)
-                    .foregroundStyle(isSelected ? .blue : take.isPromoted ? .yellow : .primary)
-                Text(take.rendererID).font(.caption).foregroundStyle(.secondary)
+                Image(systemName: isSelected ? "play.circle.fill" : take.isPromoted ? "star.fill" : statusIcon)
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? .blue : take.isPromoted ? .yellow : .secondary)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Take \(take.number)").font(.headline)
+                        if take.isPromoted {
+                            Text("SELECTED").font(.caption2.bold()).foregroundStyle(.yellow)
+                        }
+                    }
+                    Text("\(rendererName) · \(take.status.rawValue.capitalized)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if take.status == .completed, let path = take.outputRelativePath {
                     if isPlayableMovie(path) {
-                        Button("Preview", systemImage: "play.rectangle.fill") { preview() }
-                        Button("Compare", systemImage: "rectangle.split.2x1") { compare() }
-                            .disabled(isSelected)
+                        Button("Review", systemImage: "play.fill") { preview() }
+                            .buttonStyle(.borderedProminent)
                     } else {
                         Button("Open", systemImage: "doc") { NSWorkspace.shared.open(URL(filePath: path)) }
                     }
-                    Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
-                        .labelStyle(.iconOnly)
-                    Button("Promote", systemImage: "star") { promote() }.disabled(take.isPromoted)
-                    Button("Retake", systemImage: "arrow.clockwise") { retake() }
-                        .disabled(take.renderPlan == nil || isRetaking)
                 }
                 if take.status == .failed {
                     Button("Retry", systemImage: "arrow.clockwise") { retry() }
                         .disabled(take.renderPlan == nil || isRetaking)
                 }
-                Button("Delete", systemImage: "trash", role: .destructive) { delete() }
-                    .disabled(take.status == .rendering)
+                Menu {
+                    if take.status == .completed, let path = take.outputRelativePath {
+                        if isPlayableMovie(path) {
+                            Button("Compare with Current", systemImage: "rectangle.split.2x1", action: compare)
+                                .disabled(isSelected)
+                        }
+                        Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
+                        Button("Use as Selected Take", systemImage: "star", action: promote)
+                            .disabled(take.isPromoted)
+                        Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
+                            .disabled(take.renderPlan == nil || isRetaking)
+                    }
+                    Divider()
+                    Button("Delete Take", systemImage: "trash", role: .destructive, action: delete)
+                        .disabled(take.status == .rendering)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .help("More Take actions")
             }
             TextField("Take notes", text: $take.notes)
                 .textFieldStyle(.roundedBorder)
@@ -1391,7 +1419,19 @@ private struct TakeRow: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 3)
+        .padding(12)
+        .background(isSelected ? Color.accentColor.opacity(0.10) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor.opacity(0.5) : Color(nsColor: .separatorColor)))
+    }
+
+    private var rendererName: String {
+        switch take.rendererID {
+        case "local.ltx-2.5-mlx": "LTX 2.5"
+        case "local.metal-compositor": "Layer Preview"
+        case "local.manifest": "Render Plan"
+        case "automatic", "pending": "Automatic"
+        default: take.rendererID
+        }
     }
 
     private var statusIcon: String {
