@@ -1,8 +1,12 @@
 import RSSCore
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CharacterBibleEditor: View {
     @Binding var character: CharacterBible
+    @Binding var assets: [String: Data]
+    @State private var importError: String?
 
     var body: some View {
         Form {
@@ -22,6 +26,11 @@ struct CharacterBibleEditor: View {
                 TextField("Body", text: $character.appearance.body)
             }
             Section("References") {
+                Button("Add Reference Image", systemImage: "photo.badge.plus") {
+                    importReference()
+                }
+                .buttonStyle(.borderedProminent)
+
                 ForEach($character.references) { $reference in
                     HStack {
                         Text(reference.asset.name)
@@ -38,6 +47,40 @@ struct CharacterBibleEditor: View {
         }
         .formStyle(.grouped)
         .navigationTitle(character.name)
+        .alert("Couldn’t Add Reference", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("OK") { importError = nil }
+        } message: {
+            Text(importError ?? "Unknown error")
+        }
+    }
+
+    private func importReference() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "Choose a clear reference image for \(character.name)."
+        panel.prompt = "Add Reference"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+            assets[storedName] = try Data(contentsOf: url)
+            let asset = AssetReference(
+                name: url.deletingPathExtension().lastPathComponent,
+                relativePath: "Assets/\(storedName)"
+            )
+            character.references.append(BibleReference(
+                asset: asset,
+                role: .fullBody,
+                approval: .approved
+            ))
+        } catch {
+            importError = error.localizedDescription
+        }
     }
 }
 

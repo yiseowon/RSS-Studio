@@ -264,7 +264,7 @@ private struct EditorView: View {
             }
         case .character(let id):
             if let index = project.characters.firstIndex(where: { $0.id == id }) {
-                CharacterBibleEditor(character: $project.characters[index])
+                CharacterBibleEditor(character: $project.characters[index], assets: $assets)
             }
         case .location(let id):
             if let index = project.locations.firstIndex(where: { $0.id == id }) {
@@ -1711,6 +1711,16 @@ private struct TimelineView: View {
                         }
                         .frame(width: 8, height: 30)
                         .onTapGesture { playhead = frame }
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Shot timeline")
+                .accessibilityValue("Frame \(playhead + 1) of \(shot.frameCount)")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: playhead = min(playhead + 1, shot.frameCount - 1)
+                    case .decrement: playhead = max(playhead - 1, 0)
+                    @unknown default: break
                     }
                 }
             }
