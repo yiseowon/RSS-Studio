@@ -509,7 +509,9 @@ import Testing
     let model = root.appending(path: "model")
     try FileManager.default.createDirectory(at: model, withIntermediateDirectories: true)
     try Data().write(to: model.appending(path: "transformer-distilled.safetensors"))
-    try Data().write(to: model.appending(path: "text_encoder.safetensors"))
+    try Data().write(to: model.appending(path: "spatial_upscaler_x2_v1_1.safetensors"))
+    let gemma = root.appending(path: "gemma")
+    try FileManager.default.createDirectory(at: gemma, withIntermediateDirectories: true)
     func executable(_ name: String, _ script: String) throws -> URL {
         let url = root.appending(path: name)
         try Data(script.utf8).write(to: url)
@@ -523,7 +525,7 @@ import Testing
     var shot = Shot(name: "I2V", layers: [Layer(name: "Frame", kind: .character, source: source)])
     shot.motionPrompt = "blink gently"
     let request = RenderRequest(project: RSSProject(name: "LTX", shots: [shot]), shotID: shot.id, quality: .preview, outputDirectory: root.appending(path: "output"), assets: ["frame.png": Data("image".utf8)])
-    let renderer = LTXVideoRenderer(runtime: LTXVideoRuntime(executableURL: ltx, modelURL: model, ffmpegURL: ffmpeg))
+    let renderer = LTXVideoRenderer(runtime: LTXVideoRuntime(executableURL: ltx, modelURL: model, ffmpegURL: ffmpeg, gemmaCacheURL: gemma))
 
     #expect(await renderer.canRender(request))
     let result = try await renderer.render(request)

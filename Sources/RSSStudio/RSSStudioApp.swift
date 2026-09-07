@@ -1,4 +1,5 @@
 import RSSCore
+import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,6 +11,7 @@ private enum SidebarSelection: Hashable {
 }
 
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
+private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result" }
 
 @main
 struct RSSStudioApp: App {
@@ -78,6 +80,8 @@ private struct EditorView: View {
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
     @State private var isPlaying = false
+    @State private var viewerMode = ViewerMode.edit
+    @State private var selectedTakeID: UUID?
     @State private var projectCheckReport: String?
 
     private var selectedShotIndex: Int? {
@@ -131,8 +135,13 @@ private struct EditorView: View {
         } content: {
             content
             .toolbar {
-                Button(isPlaying ? "Stop" : "Play", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
-                    .disabled(selectedShotIndex == nil)
+                Picker("Viewer", selection: $viewerMode) {
+                    ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+                Button(isPlaying ? "Stop Timeline" : "Play Timeline", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
+                    .disabled(selectedShotIndex == nil || viewerMode == .result)
                 Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
                     .disabled(selectedShotIndex == nil || isRendering)
                 Button("Final", systemImage: "film") { render(.final) }
@@ -156,7 +165,7 @@ private struct EditorView: View {
             }
         } detail: {
             if let index = selectedShotIndex {
-                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, frameRate: project.frameRate, characters: project.characters)
+                LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, viewerMode: $viewerMode, frameRate: project.frameRate, characters: project.characters)
             } else {
                 ContentUnavailableView("Select a shot", systemImage: "film")
             }
@@ -165,6 +174,8 @@ private struct EditorView: View {
         .onChange(of: selection) {
             isPlaying = false
             playhead = 0
+            selectedTakeID = nil
+            viewerMode = .edit
         }
         .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
             Button("OK") { projectCheckReport = nil }
@@ -177,7 +188,16 @@ private struct EditorView: View {
         switch selection {
         case .shot:
             if let index = selectedShotIndex {
-                CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth)
+                Group {
+                    if viewerMode == .result, let url = selectedTakeURL(for: project.shots[index]) {
+                        ResultPlayerView(url: url)
+                            .id(url)
+                    } else if viewerMode == .result {
+                        ContentUnavailableView("No playable Take", systemImage: "film", description: Text("Render a preview, then choose Preview on a completed Take."))
+                    } else {
+                        CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth)
+                    }
+                }
                     .navigationTitle(project.shots[index].name)
                     .toolbar {
                         Picker("Mask Tool", selection: $canvasTool) {
@@ -209,6 +229,14 @@ private struct EditorView: View {
     private var selectedLayerDepth: AssetReference? {
         guard let index = selectedShotIndex, let selectedLayerID else { return nil }
         return project.shots[index].layers.first { $0.id == selectedLayerID }?.depth
+    }
+
+    private func selectedTakeURL(for shot: Shot) -> URL? {
+        let take = shot.takes.first { $0.id == selectedTakeID }
+            ?? shot.takes.first { $0.isPromoted && $0.status == .completed }
+            ?? shot.takes.reversed().first { $0.status == .completed && $0.outputRelativePath.map(isPlayableMovie) == true }
+        guard let path = take?.outputRelativePath, isPlayableMovie(path), FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(filePath: path)
     }
 
     private func duplicateShot(_ id: UUID) {
@@ -264,6 +292,8 @@ private struct EditorView: View {
                     project.shots[currentShot].takes[takeIndex].rendererID = result.rendererID
                     project.shots[currentShot].takes[takeIndex].status = .completed
                     project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
+                    selectedTakeID = take.id
+                    if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
                     renderStatus = "Take \(takeNumber) complete"
                 }
             } catch {
@@ -349,6 +379,8 @@ private struct LayerInspector: View {
     @Binding var assets: [String: Data]
     @Binding var selectedLayerID: UUID?
     @Binding var playhead: Int
+    @Binding var selectedTakeID: UUID?
+    @Binding var viewerMode: ViewerMode
     let frameRate: FrameRate
     let characters: [CharacterBible]
     @State private var isImporting = false
@@ -365,7 +397,8 @@ private struct LayerInspector: View {
     @State private var editReferencePath: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
             HStack {
                 TextField("Shot Name", text: $shot.name)
                     .textFieldStyle(.roundedBorder)
@@ -427,6 +460,7 @@ private struct LayerInspector: View {
                     .onMove { shot.layers.move(fromOffsets: $0, toOffset: $1) }
                 }
             }
+            .frame(minHeight: 170, idealHeight: 220, maxHeight: 280)
             if let selectedLayerID {
                 LayerTransformEditor(shot: $shot, layerID: selectedLayerID, frame: playhead)
                     .id("\(selectedLayerID)-\(playhead)")
@@ -501,9 +535,18 @@ private struct LayerInspector: View {
             TimelineView(shot: $shot, selectedLayerID: selectedLayerID, playhead: $playhead)
             if !shot.takes.isEmpty {
                 Divider()
+                Label("Rendered Takes", systemImage: "film.stack")
+                    .font(.headline)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
                 List(Array(shot.takes.indices.reversed()), id: \.self) { index in
                     TakeRow(
                         take: $shot.takes[index],
+                        isSelected: selectedTakeID == shot.takes[index].id,
+                        preview: {
+                            selectedTakeID = shot.takes[index].id
+                            viewerMode = .result
+                        },
                         promote: { shot.promoteTake(shot.takes[index].id) },
                         retake: { retake(from: index) },
                         delete: { deleteTake(at: index) },
@@ -511,6 +554,7 @@ private struct LayerInspector: View {
                     )
                 }
                 .frame(minHeight: 150)
+            }
             }
         }
         .navigationTitle("Shot")
@@ -677,6 +721,10 @@ private struct LayerInspector: View {
 
     private func deleteTake(at index: Int) {
         guard shot.takes.indices.contains(index), shot.takes[index].status != .rendering else { return }
+        if selectedTakeID == shot.takes[index].id {
+            selectedTakeID = nil
+            viewerMode = .edit
+        }
         if let path = shot.takes[index].outputRelativePath { try? FileManager.default.removeItem(at: URL(filePath: path)) }
         shot.takes.remove(at: index)
     }
@@ -697,6 +745,8 @@ private struct LayerInspector: View {
                 let router = RenderRouter()
                 await router.register(MetalCompositorRenderer())
                 await router.register(ManifestRenderer())
+                let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
+                if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
                 let plugins = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
                 for plugin in try RendererPluginManifest.load(from: plugins) {
                     await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
@@ -907,6 +957,8 @@ private struct InteractionEditor: View {
 
 private struct TakeRow: View {
     @Binding var take: Take
+    let isSelected: Bool
+    let preview: () -> Void
     let promote: () -> Void
     let retake: () -> Void
     let delete: () -> Void
@@ -915,12 +967,18 @@ private struct TakeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label("Take \(take.number)", systemImage: take.isPromoted ? "star.fill" : statusIcon)
-                    .foregroundStyle(take.isPromoted ? .yellow : .primary)
+                Label("Take \(take.number)", systemImage: isSelected ? "play.circle.fill" : take.isPromoted ? "star.fill" : statusIcon)
+                    .foregroundStyle(isSelected ? .blue : take.isPromoted ? .yellow : .primary)
                 Text(take.rendererID).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if take.status == .completed, let path = take.outputRelativePath {
-                    Button("Open", systemImage: "play.rectangle") { NSWorkspace.shared.open(URL(filePath: path)) }
+                    if isPlayableMovie(path) {
+                        Button("Preview", systemImage: "play.rectangle.fill") { preview() }
+                    } else {
+                        Button("Open", systemImage: "doc") { NSWorkspace.shared.open(URL(filePath: path)) }
+                    }
+                    Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
+                        .labelStyle(.iconOnly)
                     Button("Promote", systemImage: "star") { promote() }.disabled(take.isPromoted)
                     Button("Retake", systemImage: "arrow.clockwise") { retake() }
                         .disabled(take.renderPlan == nil || isRetaking)
@@ -950,6 +1008,42 @@ private struct TakeRow: View {
         case .failed: "exclamationmark.triangle"
         }
     }
+}
+
+private struct ResultPlayerView: View {
+    let url: URL
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VideoPlayer(player: player)
+                .background(Color.black)
+            HStack {
+                Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Button("Replay", systemImage: "arrow.counterclockwise") {
+                    player.seek(to: .zero)
+                    player.play()
+                }
+                Button("Show in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+            .padding(8)
+            .background(.bar)
+        }
+        .onAppear { player.play() }
+        .onDisappear { player.pause() }
+    }
+}
+
+private func isPlayableMovie(_ path: String) -> Bool {
+    ["mov", "mp4", "m4v"].contains(URL(filePath: path).pathExtension.lowercased())
 }
 
 private struct CameraKeyframeEditor: View {

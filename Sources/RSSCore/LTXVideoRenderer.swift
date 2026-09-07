@@ -20,12 +20,21 @@ public struct LTXVideoRuntime: Equatable, Sendable {
     public var executableURL: URL
     public var modelURL: URL
     public var ffmpegURL: URL
+    public var gemmaCacheURL: URL
+
+    public init(executableURL: URL, modelURL: URL, ffmpegURL: URL, gemmaCacheURL: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".cache/huggingface/hub/models--mlx-community--gemma-3-12b-it-4bit")) {
+        self.executableURL = executableURL
+        self.modelURL = modelURL
+        self.ffmpegURL = ffmpegURL
+        self.gemmaCacheURL = gemmaCacheURL
+    }
 
     public var isReady: Bool {
         FileManager.default.isExecutableFile(atPath: executableURL.path)
             && FileManager.default.isExecutableFile(atPath: ffmpegURL.path)
             && FileManager.default.fileExists(atPath: modelURL.appending(path: "transformer-distilled.safetensors").path)
-            && FileManager.default.fileExists(atPath: modelURL.appending(path: "text_encoder.safetensors").path)
+            && FileManager.default.fileExists(atPath: modelURL.appending(path: "spatial_upscaler_x2_v1_1.safetensors").path)
+            && FileManager.default.fileExists(atPath: gemmaCacheURL.path)
     }
 
     public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
@@ -35,7 +44,8 @@ public struct LTXVideoRuntime: Equatable, Sendable {
         return Self(
             executableURL: environment["RSS_LTX_EXECUTABLE"].map { URL(filePath: $0) } ?? executable,
             modelURL: environment["RSS_LTX_MODEL"].map { URL(filePath: $0) } ?? model,
-            ffmpegURL: environment["RSS_FFMPEG"].map { URL(filePath: $0) } ?? URL(filePath: "/opt/homebrew/bin/ffmpeg")
+            ffmpegURL: environment["RSS_FFMPEG"].map { URL(filePath: $0) } ?? URL(filePath: "/opt/homebrew/bin/ffmpeg"),
+            gemmaCacheURL: environment["RSS_LTX_GEMMA_CACHE"].map { URL(filePath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".cache/huggingface/hub/models--mlx-community--gemma-3-12b-it-4bit")
         )
     }
 }
