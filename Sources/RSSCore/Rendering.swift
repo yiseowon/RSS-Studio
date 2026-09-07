@@ -206,7 +206,10 @@ public actor RenderRouter {
             guard let renderer = renderers[preferred] else { throw RenderError.rendererNotFound(preferred) }
             if await renderer.canRender(request) { return renderer }
         }
-        let guidance: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
+        var guidance: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
+        if !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guidance.insert(.videoGeneration)
+        }
         var best: (renderer: any ShotRenderer, score: Int)?
         for id in registrationOrder {
             guard let renderer = renderers[id], await renderer.canRender(request) else { continue }

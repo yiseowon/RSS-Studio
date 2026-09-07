@@ -171,7 +171,7 @@ private struct EditorView: View {
         } detail: {
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters)
+                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) })
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
@@ -513,6 +513,9 @@ private struct LayerInspector: View {
     let frameRate: FrameRate
     let canvas: RSSCore.Canvas
     let characters: [CharacterBible]
+    let isRendering: Bool
+    let renderPreview: () -> Void
+    let renderFinal: () -> Void
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
@@ -550,7 +553,7 @@ private struct LayerInspector: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     TextField("Shot Name", text: $shot.name)
                         .textFieldStyle(.roundedBorder)
                     Stepper("\(shot.frameCount) frames · \(Double(shot.frameCount) / frameRate.value, format: .number.precision(.fractionLength(1)))s", value: Binding(
@@ -595,7 +598,7 @@ private struct LayerInspector: View {
             PerformanceBeatEditor(shot: $shot, playhead: $playhead)
             }
             if inspectorTab == .layers {
-            HStack {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 8)], alignment: .leading, spacing: 8) {
                 Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
                 Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
                 Button("Add Empty Layer", systemImage: "square.3.layers.3d") { addLayer() }
@@ -604,31 +607,34 @@ private struct LayerInspector: View {
             List(selection: $selectedLayerID) {
                 Section("Layers") {
                     ForEach($shot.layers) { $layer in
-                        HStack {
-                            Button {
-                                layer.isVisible.toggle()
-                            } label: {
-                                Image(systemName: layer.isVisible ? "eye" : "eye.slash")
-                            }
-                            .buttonStyle(.plain)
-                            TextField("Layer Name", text: $layer.name)
-                                .textFieldStyle(.plain)
-                            Spacer()
-                            Picker("Kind", selection: $layer.kind) {
-                                ForEach(LayerKind.allCases, id: \.self) { kind in
-                                    Text(kind.rawValue.capitalized).tag(kind)
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Button {
+                                    layer.isVisible.toggle()
+                                } label: {
+                                    Image(systemName: layer.isVisible ? "eye" : "eye.slash")
                                 }
+                                .buttonStyle(.plain)
+                                .help(layer.isVisible ? "Hide layer" : "Show layer")
+                                TextField("Layer Name", text: $layer.name)
+                                    .textFieldStyle(.plain)
                             }
-                            .labelsHidden()
-                            .frame(maxWidth: 100)
-                            Picker("Lock", selection: $layer.lockPolicy) {
-                                ForEach(LockPolicy.allCases, id: \.self) { policy in
-                                    Text(policy.rawValue).tag(policy)
+                            HStack(spacing: 8) {
+                                Picker("Type", selection: $layer.kind) {
+                                    ForEach(LayerKind.allCases, id: \.self) { kind in
+                                        Text(kind.rawValue.capitalized).tag(kind)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity)
+                                Picker("Protection", selection: $layer.lockPolicy) {
+                                    ForEach(LockPolicy.allCases, id: \.self) { policy in
+                                        Text(policy.rawValue).tag(policy)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                            .labelsHidden()
-                            .frame(maxWidth: 130)
                         }
+                        .padding(.vertical, 4)
                         .tag(layer.id)
                         .contextMenu {
                             Button("Duplicate Layer", systemImage: "plus.square.on.square") { duplicateLayer(layer.id) }
@@ -677,24 +683,37 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
-                HStack {
-                    TextField("AI edit instruction", text: $editPrompt).textFieldStyle(.roundedBorder)
-                    Picker("Quality", selection: $editSteps) {
-                        Text("Draft").tag(4)
-                        Text("Balanced").tag(12)
-                        Text("Final").tag(20)
-                    }
-                    .frame(width: 105)
-                    Picker("Identity Reference", selection: $editReferencePath) {
-                        Text("No Reference").tag(String?.none)
-                        ForEach(approvedCharacterReferences, id: \.path) { reference in
-                            Text(reference.label).tag(Optional(reference.path))
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("AI Image Edit").font(.headline)
+                    TextField("Describe the new shot image", text: $editPrompt, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(2...5)
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                        GridRow {
+                            Text("Quality").foregroundStyle(.secondary)
+                            Picker("Quality", selection: $editSteps) {
+                                Text("Draft").tag(4)
+                                Text("Balanced").tag(12)
+                                Text("Final").tag(20)
+                            }.labelsHidden()
+                        }
+                        GridRow {
+                            Text("Identity").foregroundStyle(.secondary)
+                            Picker("Identity Reference", selection: $editReferencePath) {
+                                Text("No Reference").tag(String?.none)
+                                ForEach(approvedCharacterReferences, id: \.path) { reference in
+                                    Text(reference.label).tag(Optional(reference.path))
+                                }
+                            }.labelsHidden()
+                        }
+                        GridRow {
+                            Text("Seed").foregroundStyle(.secondary)
+                            TextField("Seed", value: $editSeed, format: .number)
+                                .textFieldStyle(.roundedBorder)
                         }
                     }
-                    .frame(width: 150)
-                    TextField("Seed", value: $editSeed, format: .number)
-                        .textFieldStyle(.roundedBorder).frame(width: 70)
                     Button("Edit with Qwen", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
+                        .buttonStyle(.borderedProminent)
                         .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
                     if isAIEditing { ProgressView().controlSize(.small) }
                 }
@@ -716,11 +735,27 @@ private struct LayerInspector: View {
             DialogueEditor(shot: $shot, characters: characters, frame: playhead)
             }
             if inspectorTab == .takes {
-                Divider()
+                GroupBox("Render Workflow") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("1. Create Preview  →  2. Review motion  →  3. Create Final")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Create Preview", systemImage: "play.rectangle", action: renderPreview)
+                                .buttonStyle(.borderedProminent)
+                            Button("Create Final", systemImage: "film", action: renderFinal)
+                            Spacer()
+                        }
+                        .disabled(isRendering)
+                        Text(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? "Add a Direction in Motion before rendering animation."
+                             : "Animation renderer ready: \(shot.preferredRendererID == nil ? "Automatic · prefers LTX" : shot.preferredRendererID!)")
+                            .font(.caption)
+                            .foregroundStyle(shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .orange : .secondary)
+                    }
+                }
+                .padding(8)
                 Label("Rendered Takes", systemImage: "film.stack")
-                    .font(.headline)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 8)
+                    .font(.headline).padding(.horizontal, 8)
                 if shot.takes.isEmpty {
                     ContentUnavailableView("No Takes Yet", systemImage: "film", description: Text("Render a preview to create the first Take."))
                         .frame(maxWidth: .infinity, minHeight: 180)
@@ -1460,15 +1495,19 @@ private struct CameraKeyframeEditor: View {
 
     var body: some View {
         GroupBox("Camera • F\(frame + 1)") {
-            HStack {
-                cameraField("Pan X", $x)
-                cameraField("Pan Y", $y)
-                cameraField("Zoom", $zoom)
-                cameraField("Rotation", $rotation)
-                interpolationPicker
-                Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
-                Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
-                    .disabled(!hasKeyframe)
+            VStack(alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
+                    cameraField("Pan X", $x)
+                    cameraField("Pan Y", $y)
+                    cameraField("Zoom", $zoom)
+                    cameraField("Rotation", $rotation)
+                }
+                HStack {
+                    interpolationPicker
+                    Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
+                    Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                        .disabled(!hasKeyframe)
+                }
             }
         }
         .padding(8)
@@ -1478,7 +1517,6 @@ private struct CameraKeyframeEditor: View {
     private func cameraField(_ title: String, _ value: Binding<Double>) -> some View {
         TextField(title, value: value, format: .number.precision(.fractionLength(0...2)))
             .textFieldStyle(.roundedBorder)
-            .frame(minWidth: 55)
     }
 
     private func loadValues() {
@@ -1546,18 +1584,22 @@ private struct LayerTransformEditor: View {
 
     var body: some View {
         GroupBox("Transform • F\(frame + 1)") {
-            HStack {
-                numberField("X", $x)
-                numberField("Y", $y)
-                numberField("Scale", $scale)
-                numberField("Rotation", $rotation)
-                numberField("Opacity", $opacity)
-                Picker("Interpolation", selection: $interpolation) {
-                    ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
-                }.labelsHidden().frame(width: 90)
-                Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
-                Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
-                    .disabled(!hasKeyframe)
+            VStack(alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
+                    numberField("X", $x)
+                    numberField("Y", $y)
+                    numberField("Scale", $scale)
+                    numberField("Rotation", $rotation)
+                    numberField("Opacity", $opacity)
+                }
+                HStack {
+                    Picker("Interpolation", selection: $interpolation) {
+                        ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
+                    Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                        .disabled(!hasKeyframe)
+                }
             }
         }
         .padding(8)
@@ -1567,7 +1609,6 @@ private struct LayerTransformEditor: View {
     private func numberField(_ title: String, _ value: Binding<Double>) -> some View {
         TextField(title, value: value, format: .number.precision(.fractionLength(0...2)))
             .textFieldStyle(.roundedBorder)
-            .frame(minWidth: 55)
     }
 
     private func loadValues() {

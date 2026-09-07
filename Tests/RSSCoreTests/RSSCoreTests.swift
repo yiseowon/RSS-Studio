@@ -37,6 +37,16 @@ import Testing
     #expect(try await router.renderer(for: request).id == "depth")
 }
 
+@Test func routerPrefersVideoGenerationForDirectedMotion() async throws {
+    let router = RenderRouter()
+    await router.register(TestRenderer(id: "compositor", capabilities: [.deterministicLayers]))
+    await router.register(TestRenderer(id: "video", capabilities: [.videoGeneration]))
+    var project = RSSProject.starter
+    project.shots[0].motionPrompt = "The character blinks and lifts a cup."
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory)
+    #expect(try await router.renderer(for: request).id == "video")
+}
+
 @Test func manifestRendererProducesBackendContract() async throws {
     let router = RenderRouter()
     await router.register(ManifestRenderer())
