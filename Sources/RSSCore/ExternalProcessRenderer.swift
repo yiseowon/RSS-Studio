@@ -61,9 +61,7 @@ public struct ExternalProcessRenderer: ShotRenderer {
     }
 
     public func render(_ request: RenderRequest) async throws -> RenderResult {
-        try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) {
-            try run(request)
-        }.value
+        try await cancellableWorker { try run(request) }
     }
 
     private var executableURL: URL {
@@ -87,22 +85,13 @@ public struct ExternalProcessRenderer: ShotRenderer {
         guard outputURL.path.hasPrefix(runDirectory.standardizedFileURL.path + "/") else {
             throw ExternalRendererError.invalidOutputPath(manifest.outputFile)
         }
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = executableURL
-        process.currentDirectoryURL = pluginDirectory
-        process.standardError = errors
-        process.arguments = manifest.arguments.map {
+        let arguments = manifest.arguments.map {
             $0.replacingOccurrences(of: "{request}", with: packageURL.path)
                 .replacingOccurrences(of: "{plan}", with: planURL.path)
                 .replacingOccurrences(of: "{output}", with: runDirectory.path)
         }
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw ExternalRendererError.processFailed(process.terminationStatus, message)
-        }
+        let (status, message) = try ProcessExecution.run(executableURL, arguments: arguments, directory: pluginDirectory)
+        guard status == 0 else { throw ExternalRendererError.processFailed(status, message) }
         guard FileManager.default.fileExists(atPath: outputURL.path) else {
             throw ExternalRendererError.missingOutput(outputURL.path)
         }

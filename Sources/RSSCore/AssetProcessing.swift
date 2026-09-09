@@ -103,7 +103,7 @@ public struct SAM21MLXProcessor: AssetProcessor {
 
     public func process(_ request: AssetProcessRequest) async throws -> AssetProcessResult {
         guard !request.points.isEmpty else { throw AssetProcessingError.noPromptPoints }
-        return try await Task.detached(priority: .userInitiated) { try run(request) }.value
+        return try await cancellableWorker { try run(request) }
     }
 
     private func run(_ request: AssetProcessRequest) throws -> AssetProcessResult {
@@ -116,16 +116,8 @@ public struct SAM21MLXProcessor: AssetProcessor {
         let cutout = request.outputDirectory.appending(path: "cutout.png")
         try request.sourceData.write(to: input, options: .atomic)
         let points = String(decoding: try JSONEncoder().encode(request.points), as: UTF8.self)
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = pythonURL
-        process.standardError = errors
-        process.arguments = [workerURL.path, "--source-root", sourceRoot.path, "--weights", weightsURL.path, "--image", input.path, "--points", points, "--mask", mask.path, "--cutout", cutout.path]
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw AssetProcessingError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-        }
+        let (status, message) = try ProcessExecution.run(pythonURL, arguments: [workerURL.path, "--source-root", sourceRoot.path, "--weights", weightsURL.path, "--image", input.path, "--points", points, "--mask", mask.path, "--cutout", cutout.path])
+        guard status == 0 else { throw AssetProcessingError.processFailed(status, message) }
         guard let maskData = try? Data(contentsOf: mask), let cutoutData = try? Data(contentsOf: cutout) else {
             throw AssetProcessingError.missingResult
         }

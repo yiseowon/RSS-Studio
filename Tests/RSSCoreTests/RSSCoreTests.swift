@@ -601,11 +601,11 @@ import Testing
     try Data(script.utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     defer { try? FileManager.default.removeItem(at: root) }
-    let source = Data("image".utf8)
+    let source = CIContext().pngRepresentation(of: CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64)), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())!
     let request = ImageEditRequest(sourceData: source, referenceData: [Data("reference".utf8)], prompt: "change expression", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
 
     let result = try await QwenImageEditMLXProcessor(executableURL: executable).edit(request)
-    #expect(result.imageData == source)
+    #expect(NSBitmapImageRep(data: result.imageData)?.pixelsWide == 64)
 }
 
 @Test func qwenProcessorPreparesPortraitInputAtRequestedShotRatio() async throws {
@@ -693,7 +693,7 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: result.outputURL.path))
     let fitted = NSBitmapImageRep(data: try Data(contentsOf: result.outputURL.deletingLastPathComponent().appending(path: "first-frame.png")))
     #expect(fitted?.pixelsWide == 512)
-    #expect(fitted?.pixelsHigh == 288)
+    #expect(fitted?.pixelsHigh == 320)
 }
 
 @Test func ltxAutomaticallyProtectsTwoDimensionalStyleAndSilencesOutput() {

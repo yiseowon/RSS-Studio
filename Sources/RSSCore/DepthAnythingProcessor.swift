@@ -24,7 +24,10 @@ public struct DepthAnythingCoreMLProcessor: DepthProcessor {
     public init(modelURL: URL) { self.modelURL = modelURL }
 
     public func processDepth(_ request: DepthProcessRequest) async throws -> DepthProcessResult {
-        try await Task.detached(priority: .userInitiated) {
+        try await cancellableWorker {
+            try ProcessExecution.acquireModelSlot()
+            defer { ProcessExecution.releaseModelSlot() }
+            try Task.checkCancellation()
             guard let image = CIImage(data: request.sourceData),
                   let cgImage = CIContext().createCGImage(image, from: image.extent) else {
                 throw DepthProcessingError.unreadableImage
@@ -43,6 +46,7 @@ public struct DepthAnythingCoreMLProcessor: DepthProcessor {
             )
             let features = try MLDictionaryFeatureProvider(dictionary: ["image": input])
             let prediction = try model.prediction(from: features)
+            try Task.checkCancellation()
             guard let buffer = prediction.featureValue(for: "depth")?.imageBufferValue else {
                 throw DepthProcessingError.missingDepthOutput
             }
@@ -54,6 +58,6 @@ public struct DepthAnythingCoreMLProcessor: DepthProcessor {
             try FileManager.default.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
             try data.write(to: request.outputDirectory.appending(path: "depth.png"), options: .atomic)
             return DepthProcessResult(processorID: id, depthMapData: data)
-        }.value
+        }
     }
 }

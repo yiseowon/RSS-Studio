@@ -64,6 +64,7 @@ public struct VideoRangePatcher: Sendable {
     }
 
     public func replacing(_ range: FrameRange, in originalURL: URL, with replacementURL: URL, frameRate: FrameRate, outputURL: URL) async throws {
+        guard range.start >= 0, range.end >= range.start, range.end < Int.max else { throw VideoRangePatchError.invalidRange }
         let original = AVURLAsset(url: originalURL)
         let replacement = AVURLAsset(url: replacementURL)
         guard let originalVideo = try await original.loadTracks(withMediaType: .video).first,
@@ -104,6 +105,35 @@ public struct VideoRangePatcher: Sendable {
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHEVCHighestQuality) else {
             throw VideoRangePatchError.cannotCreateExporter
         }
+        let originalSize = try await originalVideo.load(.naturalSize)
+        let originalTransform = try await originalVideo.load(.preferredTransform)
+        let bounds = CGRect(origin: .zero, size: originalSize).applying(originalTransform)
+        let target = CGSize(width: abs(bounds.width), height: abs(bounds.height))
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        for (source, interval) in [
+            (originalVideo, CMTimeRange(start: .zero, duration: start)),
+            (replacementVideo, CMTimeRange(start: start, duration: requestedDuration)),
+            (originalVideo, CMTimeRange(start: suffixStart, duration: max(.zero, originalDuration - suffixStart)))
+        ] where interval.duration > .zero {
+            let size = try await source.load(.naturalSize)
+            let preferred = try await source.load(.preferredTransform)
+            let rect = CGRect(origin: .zero, size: size).applying(preferred)
+            let scale = min(target.width / rect.width, target.height / rect.height)
+            let transform = preferred.concatenating(CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: (target.width - rect.width * scale) / 2, y: (target.height - rect.height * scale) / 2))
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: outputVideo)
+            layer.setTransform(transform, at: interval.start)
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = interval
+            instruction.layerInstructions = [layer]
+            instructions.append(instruction)
+        }
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = target
+        videoComposition.frameDuration = CMTime(value: Int64(frameRate.denominator), timescale: Int32(frameRate.numerator))
+        videoComposition.instructions = instructions
+        exporter.videoComposition = videoComposition
         try await exporter.export(to: outputURL, as: .mov)
     }
 

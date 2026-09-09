@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import CoreImage
 
 public enum LTXRenderError: LocalizedError {
     case missingSource
@@ -69,7 +70,8 @@ public struct LTXVideoRenderer: ShotRenderer {
     }
 
     public func render(_ request: RenderRequest) async throws -> RenderResult {
-        try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) { try run(request) }.value
+        let result = try await cancellableWorker { try run(request) }
+        return try await MetalCompositorRenderer.muxAudioIfNeeded(result, request: request)
     }
 
     private func run(_ request: RenderRequest) throws -> RenderResult {
@@ -78,7 +80,10 @@ public struct LTXVideoRenderer: ShotRenderer {
         request.progress?(.init(0.03, "Preparing source frame"))
         guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else { throw RenderError.shotNotFound(request.shotID) }
         guard !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LTXRenderError.emptyPrompt }
-        guard let source = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source, let data = request.data(for: source) else { throw LTXRenderError.missingSource }
+        try Self.validateSupportedControls(shot)
+        guard shot.layers.contains(where: { $0.isVisible && $0.source != nil }) else { throw LTXRenderError.missingSource }
+        let frame = try MetalCompositorRenderer.compositeFrame(request, frameNumber: 0)
+        guard let data = CIContext().pngRepresentation(of: frame, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) else { throw LTXRenderError.missingSource }
         let job = request.outputDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
         let input = job.appending(path: "first-frame.png")
@@ -87,12 +92,20 @@ public struct LTXVideoRenderer: ShotRenderer {
         let targetFrames = shot.frameCount
         let generatedFrames = Int(ceil(Double(max(targetFrames - 1, 0)) / 8)) * 8 + 1
         let preview = request.quality == .preview
-        let size = request.project.canvas.width >= request.project.canvas.height ? (preview ? (512, 288) : (1024, 576)) : (preview ? (288, 512) : (576, 1024))
+        let canvas = request.project.canvas
+        let scale = Double(preview ? 512 : 1024) / Double(max(canvas.width, canvas.height))
+        let size = (max(64, Int((Double(canvas.width) * scale / 64).rounded()) * 64), max(64, Int((Double(canvas.height) * scale / 64).rounded()) * 64))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
         request.progress?(.init(0.12, "Generating motion with LTX 2.5"))
         let prompt = Self.composedPrompt(for: shot, style: request.project.style)
         let steps = Self.steps(for: shot.motionQuality)
-        try execute(runtime.executableURL, ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path])
+        var arguments = ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path]
+        if let endingFrame = request.endingFrameData {
+            let end = job.appending(path: "end-frame.png")
+            try Self.writeFittedPNG(endingFrame, to: end, width: size.0, height: size.1)
+            arguments += ["--image", end.path, "\(targetFrames - 1)", "1.0"]
+        }
+        try execute(runtime.executableURL, arguments)
         request.progress?(.init(0.86, preview ? "Encoding preview movie" : "Upscaling and encoding final movie"))
         let duration = Double(targetFrames) / request.project.frameRate.value
         var finish = ["-y", "-i", raw.path, "-t", "\(duration)"]
@@ -115,6 +128,15 @@ public struct LTXVideoRenderer: ShotRenderer {
         }
     }
 
+    static func validateSupportedControls(_ shot: Shot) throws {
+        if shot.layers.contains(where: { $0.isVisible && $0.source != nil && ($0.lockPolicy == .hardPixel || $0.lockPolicy == .layer) }) {
+            throw RenderError.unsupportedRequest("LTX cannot preserve exact layer pixels during generation. Use the layer renderer for pixel locks, or explicitly change the image layer to IDENTITY or STYLE before generating motion.")
+        }
+        if shot.tracks.contains(where: { $0.keyframes.count > 1 }) || !shot.xSheet.exposures.isEmpty || !shot.constraints.isEmpty || shot.dialogueCues.contains(where: { !$0.visemes.isEmpty }) {
+            throw RenderError.unsupportedRequest("LTX currently supports a composed first frame and motion directions. Animated tracks, exposure timing, contact constraints, and viseme timing require a renderer that supports those controls; they will not be silently discarded.")
+        }
+    }
+
     static func composedPrompt(for shot: Shot, style: StyleBible) -> String {
         let motion = shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerMotion = motion.lowercased()
@@ -122,7 +144,7 @@ public struct LTXVideoRenderer: ShotRenderer {
         let strictIdentity = shot.layers.contains { $0.isVisible && [.hardPixel, .layer, .identity].contains($0.lockPolicy) }
         var safeguards = [
             "PRIMARY ACTION, clearly visible during this shot: \(motion).",
-            "Animate the supplied still image as 2D hand-drawn cel animation with clean stable line art and flat anime colors.",
+            "Animate the supplied still image as 2D hand-drawn cel animation. Preserve its specific line weight variation, palette, shadow shapes and level of detail without adding glossy highlights, gradients or decorative detail.",
             strictIdentity
                 ? "Preserve the exact character identity, facial features, hairstyle, costume, colors, and body proportions from the reference image."
                 : "Preserve the character design and proportions from the reference image.",
@@ -162,7 +184,7 @@ public struct LTXVideoRenderer: ShotRenderer {
         }
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let scale = min(Double(width) / Double(image.width), Double(height) / Double(image.height)) * 0.9
+        let scale = min(Double(width) / Double(image.width), Double(height) / Double(image.height))
         let fitted = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: (Double(width) - fitted.width) / 2, y: (Double(height) - fitted.height) / 2, width: fitted.width, height: fitted.height))
@@ -175,25 +197,11 @@ public struct LTXVideoRenderer: ShotRenderer {
     }
 
     private func execute(_ executable: URL, _ arguments: [String]) throws {
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = executable
-        process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
         let toolDirectory = runtime.ffmpegURL.deletingLastPathComponent().path
         let currentPath = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         environment["PATH"] = "\(toolDirectory):\(currentPath)"
-        process.environment = environment
-        process.standardError = errors
-        try process.run()
-        while process.isRunning {
-            if Task.isCancelled {
-                process.terminate()
-                process.waitUntilExit()
-                throw CancellationError()
-            }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        guard process.terminationStatus == 0 else { throw LTXRenderError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)) }
+        let (status, message) = try ProcessExecution.run(executable, arguments: arguments, environment: environment)
+        guard status == 0 else { throw LTXRenderError.processFailed(status, message) }
     }
 }

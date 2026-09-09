@@ -13,6 +13,7 @@ struct ProjectLaunchView: View {
     @State private var frameRate = 24
     @State private var shotDuration = 4.0
     @State private var openError: String?
+    @State private var recentRevision = 0
 
     private var recentProjects: [URL] {
         NSDocumentController.shared.recentDocumentURLs
@@ -24,11 +25,7 @@ struct ProjectLaunchView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [Color(nsColor: .windowBackgroundColor), Color.accentColor.opacity(0.08)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            StudioTheme.background
             .ignoresSafeArea()
 
             HStack(spacing: 0) {
@@ -38,7 +35,7 @@ struct ProjectLaunchView: View {
                             .font(.system(size: 42, weight: .semibold))
                             .foregroundStyle(.tint)
                         Text("RSS Studio")
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .font(.system(size: 26, weight: .semibold))
                         Text("2D Animation Production")
                             .font(.title3)
                             .foregroundStyle(.secondary)
@@ -81,7 +78,7 @@ struct ProjectLaunchView: View {
                 }
                 .padding(46)
                 .frame(width: 380)
-                .background(.regularMaterial)
+                .background(StudioTheme.panel)
 
                 VStack(alignment: .leading, spacing: 18) {
                     HStack {
@@ -103,10 +100,11 @@ struct ProjectLaunchView: View {
                         ScrollView {
                             LazyVStack(spacing: 10) {
                                 ForEach(recentProjects, id: \.self) { url in
-                                    RecentProjectButton(url: url) { open(url) }
+                                    RecentProjectButton(url: url, action: { open(url) }, remove: { removeRecent(url) })
                                 }
                             }
                         }
+                        .id(recentRevision)
                     }
                 }
                 .padding(40)
@@ -164,7 +162,7 @@ struct ProjectLaunchView: View {
                 }
             }
             .padding(28)
-            .frame(width: 480)
+            .frame(width: 600)
         }
         .alert("Couldn’t Open Project", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
             Button("OK") { openError = nil }
@@ -185,6 +183,14 @@ struct ProjectLaunchView: View {
         let document = RSSProjectDocument(project: project)
         newDocument(document)
         window?.performClose(nil)
+    }
+
+    private func removeRecent(_ url: URL) {
+        let controller = NSDocumentController.shared
+        let remaining = controller.recentDocumentURLs.filter { $0 != url }
+        controller.clearRecentDocuments(nil)
+        for item in remaining.reversed() { controller.noteNewRecentDocumentURL(item) }
+        recentRevision += 1
     }
 
     private func chooseProject() {
@@ -211,6 +217,7 @@ struct ProjectLaunchView: View {
 private struct RecentProjectButton: View {
     let url: URL
     let action: () -> Void
+    let remove: () -> Void
 
     private var modified: String? {
         guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
@@ -248,8 +255,13 @@ private struct RecentProjectButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(.background.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.separator.opacity(0.5)))
+        .background(StudioTheme.panel)
+        .overlay(alignment: .bottom) { Divider() }
+        .contextMenu {
+            Button("Open", action: action)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            Button("Remove from Recents", action: remove)
+        }
     }
 }
 

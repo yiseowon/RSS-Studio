@@ -3,7 +3,7 @@ import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum SidebarSelection: Hashable {
+enum SidebarSelection: Hashable {
     case shot(UUID)
     case character(UUID)
     case location(UUID)
@@ -11,30 +11,8 @@ private enum SidebarSelection: Hashable {
 }
 
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
-private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "A/B" }
-private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", takes = "Takes" }
-private enum ProductionWorkspace: String, CaseIterable {
-    case project = "PROJECT", board = "BOARD", shot = "SHOT", edit = "EDIT", deliver = "DELIVER"
-
-    var icon: String {
-        switch self {
-        case .project: "folder"
-        case .board: "rectangle.grid.2x2"
-        case .shot: "viewfinder"
-        case .edit: "timeline.selection"
-        case .deliver: "square.and.arrow.up"
-        }
-    }
-}
-
-private struct StudioTaskProgress: Equatable {
-    let title: String
-    let detail: String
-    let startedAt: Date
-    let expectedSeconds: TimeInterval
-    var fraction: Double? = nil
-}
-
+private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "Compare" }
+private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", generate = "Generate" }
 @main
 struct RSSStudioApp: App {
     var body: some Scene {
@@ -47,6 +25,7 @@ struct RSSStudioApp: App {
             EditorView(project: file.$document.project, assets: file.$document.assets)
         }
         .defaultSize(width: 1480, height: 920)
+        .commands { WorkspaceCommands() }
         Settings { BackendSettingsView() }
     }
 }
@@ -105,6 +84,8 @@ private struct EditorView: View {
     @State private var playhead = 0
     @State private var canvasTool = CanvasTool.foreground
     @State private var showsDepth = false
+    @State private var isMaskEditing = false
+    @State private var maskSnapshot: [UUID: Layer] = [:]
     @State private var renderStatus = "Ready"
     @State private var isRendering = false
     @State private var renderTask: Task<Void, Never>?
@@ -117,6 +98,7 @@ private struct EditorView: View {
     @State private var showsProjectSettings = false
     @State private var activeTask: StudioTaskProgress?
     @State private var workspace = ProductionWorkspace.shot
+    @State private var activityHistory: [StudioActivityEntry] = []
 
     private var selectedShotIndex: Int? {
         guard case .shot(let id) = selection else { return nil }
@@ -124,37 +106,57 @@ private struct EditorView: View {
     }
 
     var body: some View {
+        GeometryReader { geometry in
         VStack(spacing: 0) {
             StudioWorkspaceBar(
                 projectName: project.name,
                 workspace: $workspace,
-                isRendering: isRendering,
-                renderStatus: renderStatus,
-                addShot: addShot,
+                activeTask: activeTask,
+                history: activityHistory,
                 showSettings: { showsProjectSettings = true },
-                renderPreview: { render(.preview) },
-                renderFinal: { render(.final) }
+                cancel: { renderTask?.cancel() }
             )
-            Divider()
+            Divider().frame(height: 1)
             workspaceContent
+                .frame(width: geometry.size.width, height: max(0, geometry.size.height - 72), alignment: .topLeading)
+                .clipped()
+                .disabled(activeTask != nil && workspace != .review)
+            Divider().frame(height: 1)
+            StudioStatusBar(activeTask: activeTask, status: renderStatus, cancel: { renderTask?.cancel() })
         }
-        .frame(minWidth: 1060, minHeight: 680)
+        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+        .frame(minWidth: 1200, maxWidth: .infinity, minHeight: 760, maxHeight: .infinity, alignment: .top)
+        .tint(StudioTheme.accent)
+        .preferredColorScheme(.dark)
+        .focusedSceneValue(\.workspaceSelection, $workspace)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(WorkspaceWindowFitter())
-        .overlay(alignment: .bottomLeading) {
-            if let activeTask {
-                StudioTaskProgressView(task: activeTask)
-                    .frame(width: 340)
-                    .padding(12)
+        .onChange(of: activeTask) { old, new in
+            if let old, new == nil {
+                activityHistory.append(StudioActivityEntry(task: old, outcome: renderStatus == "Ready" ? "Finished — see operation result" : renderStatus))
+                if activityHistory.count > 30 { activityHistory.removeFirst() }
             }
         }
         .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
         .onChange(of: selection) {
             isPlaying = false
+            isMaskEditing = false
             playhead = 0
-            selectedTakeID = nil
+            if let index = selectedShotIndex {
+                if !project.shots[index].layers.contains(where: { $0.id == selectedLayerID }) {
+                    selectedLayerID = project.shots[index].layers.first?.id
+                }
+            } else {
+                selectedLayerID = nil
+            }
+            if let index = selectedShotIndex, project.shots[index].takes.contains(where: { $0.id == selectedTakeID }) {
+                viewerMode = .result
+            } else {
+                selectedTakeID = nil
+                viewerMode = .edit
+            }
             comparisonTakeID = nil
-            viewerMode = .edit
         }
         .onChange(of: workspace) {
             switch workspace {
@@ -162,8 +164,9 @@ private struct EditorView: View {
                 selection = project.characters.first.map { .character($0.id) }
                     ?? project.locations.first.map { .location($0.id) }
                     ?? .style
-            case .board, .shot, .edit:
+            case .board, .shot, .edit, .review:
                 if selectedShotIndex == nil { selection = project.shots.first.map { .shot($0.id) } }
+                if workspace == .review { viewerMode = .result }
             case .deliver:
                 break
             }
@@ -183,11 +186,13 @@ private struct EditorView: View {
         case .project:
             projectWorkspace
         case .board:
-            BoardWorkspace(project: $project, assets: $assets, selection: $selection) {
+            BoardWorkspace(project: $project, assets: $assets, selection: $selection, addShot: addShot, duplicateShot: duplicateShot, deleteShot: deleteShot) {
                 workspace = .shot
             }
         case .shot:
             shotWorkspace
+        case .review:
+            reviewWorkspace
         case .edit:
             EditWorkspace(project: $project, selection: $selection, selectedTakeID: $selectedTakeID) {
                 workspace = .shot
@@ -199,69 +204,84 @@ private struct EditorView: View {
     }
 
     private var shotWorkspace: some View {
-        NavigationSplitView {
-            shotSidebar
-        } content: {
+        HSplitView {
             VStack(spacing: 0) {
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Picker("Shot", selection: $selection) {
+                    ForEach(project.shots) { shot in
+                        Text(shot.name).tag(SidebarSelection.shot(shot.id))
+                    }
+                }.padding(10)
+                Divider()
                 if let index = selectedShotIndex {
-                    Divider()
-                    TimelineView(
-                        shot: $project.shots[index],
+                    ShotContentSidebar(
+                        shot: shotBinding(project.shots[index]), assets: $assets,
+                        selectedLayerID: $selectedLayerID,
+                        references: project.characters.flatMap(\.references) + project.locations.flatMap(\.references)
+                    )
+                }
+            }
+            .frame(minWidth: 190, idealWidth: 230, maxWidth: 300, maxHeight: .infinity)
+        
+            VSplitView {
+                content
+                    .frame(maxWidth: .infinity, minHeight: 260, maxHeight: .infinity)
+                if let index = selectedShotIndex {
+                    ShotBottomEditor(
+                        shot: shotBinding(project.shots[index]),
                         selectedLayerID: selectedLayerID,
                         playhead: $playhead,
                         issueFrames: project.shots[index].takes.first(where: { $0.id == selectedTakeID })?.qualityReport?.issueFrames ?? []
                     )
-                    .frame(minHeight: 150, idealHeight: 190, maxHeight: 240)
+                    .frame(minHeight: 180, idealHeight: 280, maxHeight: 400)
                     .background(Color(nsColor: .controlBackgroundColor))
                 }
             }
-            .navigationSplitViewColumnWidth(min: 620, ideal: 820)
-            .toolbar {
-                Picker("Viewer", selection: $viewerMode) {
-                    ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-                Button(isPlaying ? "Stop Timeline" : "Play Timeline", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
-                    .disabled(selectedShotIndex == nil || viewerMode != .edit)
-                    .help(isPlaying ? "Stop timeline playback" : "Play the shot timeline")
-                Button("Render Preview", systemImage: "play.rectangle") { render(.preview) }
-                    .disabled(selectedShotIndex == nil || isRendering || selectedShotIndex.map { project.shots[$0].motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false)
-                    .help("Create a fast preview Take")
-                Button("Final", systemImage: "film") { render(.final) }
-                    .disabled(selectedShotIndex == nil || isRendering || selectedShotIndex.map { project.shots[$0].motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false)
-                    .help("Create a high-quality final Take")
-                if isRendering {
-                    Button("Cancel Render", systemImage: "xmark.circle", role: .destructive) { cancelRender() }
-                }
-                Menu("Export", systemImage: "square.and.arrow.up") {
-                    Button("Check Project", systemImage: "checklist") { checkProject() }
-                    Divider()
-                    Button("Sequence Movie", systemImage: "rectangle.stack.badge.play") { exportSequence() }
-                    Button("Subtitles (SRT)", systemImage: "captions.bubble") { exportSubtitles() }
-                }
-                .disabled(isRendering)
+            .frame(minWidth: 420, idealWidth: 820, maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 10) {
+                    Picker("Viewer", selection: $viewerMode) {
+                        ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                    Button(isPlaying ? "Stop" : "Play", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
+                        .disabled(viewerMode != .edit)
+                    Button("Previous Frame", systemImage: "backward.frame") { playhead = max(0, playhead - 1) }.labelStyle(.iconOnly).help("Previous Frame")
+                    Button("Next Frame", systemImage: "forward.frame") {
+                        if let index = selectedShotIndex { playhead = min(project.shots[index].frameCount - 1, playhead + 1) }
+                    }.labelStyle(.iconOnly).help("Next Frame")
+                    Text("F\(playhead + 1)").monospacedDigit()
+                    Spacer()
+                }.font(.system(size: 11)).controlSize(.small).padding(8).background(StudioTheme.panel)
             }
-        } detail: {
+        
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: $project.shots[index], assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) })
+                    LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, editMask: beginMaskEditing, toggleDepth: { showsDepth.toggle() })
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 390, ideal: 470, max: 620)
+            .frame(minWidth: 330, idealWidth: 370, maxWidth: 550, maxHeight: .infinity)
+        }
+    }
+
+    private var reviewWorkspace: some View {
+        HSplitView {
+            shotSidebar
+        
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 480, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
+        
+            if let index = selectedShotIndex {
+                LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, reviewOnly: true)
+                    .disabled(activeTask != nil)
+                    .frame(minWidth: 330, idealWidth: 380, maxWidth: 500, maxHeight: .infinity)
+            }
         }
     }
 
     private var projectWorkspace: some View {
-        NavigationSplitView {
-            projectSidebar
-        } detail: {
-            content
-        }
+        ProjectWorkspaceView(project: $project, assets: $assets)
     }
 
     private var shotSidebar: some View {
@@ -271,7 +291,7 @@ private struct EditorView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+        .frame(minWidth: 190, idealWidth: 220, maxWidth: 280, maxHeight: .infinity)
     }
 
     private var projectSidebar: some View {
@@ -289,7 +309,7 @@ private struct EditorView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
+        .frame(minWidth: 210, idealWidth: 250, maxWidth: 320, maxHeight: .infinity)
     }
 
     private func shotRow(_ shot: Shot) -> some View {
@@ -312,9 +332,23 @@ private struct EditorView: View {
             .tag(SidebarSelection.location(location.id))
     }
 
+    private func beginMaskEditing() {
+        guard let index = selectedShotIndex else { return }
+        maskSnapshot = Dictionary(uniqueKeysWithValues: project.shots[index].layers.map { ($0.id, $0) })
+        isMaskEditing = true
+        viewerMode = .edit
+    }
+
+    private func shotBinding(_ original: Shot) -> Binding<Shot> {
+        Binding(get: { project.shots.first(where: { $0.id == original.id }) ?? original }, set: { updated in
+            guard let index = project.shots.firstIndex(where: { $0.id == original.id }) else { return }
+            project.shots[index] = updated
+        })
+    }
+
     private func addShot() {
         let number = (project.shots.count + 1) * 10
-        let shot = Shot(name: "SH\(String(format: "%03d", number))")
+        let shot = Shot(name: "SH\(String(format: "%03d", number))", frameCount: Int((project.frameRate.value * 2).rounded()))
         project.shots.append(shot)
         selection = .shot(shot.id)
     }
@@ -351,20 +385,35 @@ private struct EditorView: View {
                     } else if viewerMode == .compare {
                         ContentUnavailableView("Choose Two Takes", systemImage: "rectangle.split.2x1", description: Text("Preview one Take, then choose Compare on another."))
                     } else {
-                        CanvasPreview(shot: $project.shots[index], frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth)
+                        CanvasPreview(shot: shotBinding(project.shots[index]), frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth, isMaskEditing: isMaskEditing)
                     }
                 }
                     .navigationTitle(project.shots[index].name)
-                    .toolbar {
-                        Picker("Mask Tool", selection: $canvasTool) {
-                            Text("FG Point").tag(CanvasTool.foreground)
-                            Text("BG Point").tag(CanvasTool.background)
-                            Text("Add Brush").tag(CanvasTool.brushAdd)
-                            Text("Erase Brush").tag(CanvasTool.brushErase)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if workspace == .shot && isMaskEditing {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Picker("Mask Tool", selection: $canvasTool) {
+                                    Text("Keep Point").tag(CanvasTool.foreground)
+                                    Text("Remove Point").tag(CanvasTool.background)
+                                    Text("Add Brush").tag(CanvasTool.brushAdd)
+                                    Text("Erase Brush").tag(CanvasTool.brushErase)
+                                }.pickerStyle(.segmented)
+                                HStack {
+                                    Button("Cancel") {
+                                        for layerIndex in project.shots[index].layers.indices {
+                                            let id = project.shots[index].layers[layerIndex].id
+                                            if let original = maskSnapshot[id] {
+                                                project.shots[index].layers[layerIndex].mask = original.mask
+                                                project.shots[index].layers[layerIndex].maskPoints = original.maskPoints
+                                            }
+                                        }
+                                        isMaskEditing = false
+                                    }
+                                    Button("Done") { isMaskEditing = false }
+                                    Spacer()
+                                }
+                            }.controlSize(.small).padding(8).background(StudioTheme.panel)
                         }
-                        .pickerStyle(.segmented)
-                        Toggle("Depth", systemImage: "mountain.2", isOn: $showsDepth)
-                            .disabled(selectedLayerDepth == nil)
                     }
             }
         case .character(let id):
@@ -373,7 +422,7 @@ private struct EditorView: View {
             }
         case .location(let id):
             if let index = project.locations.firstIndex(where: { $0.id == id }) {
-                LocationBibleEditor(location: $project.locations[index])
+                LocationBibleEditor(location: $project.locations[index], assets: $assets)
             }
         case .style:
             StyleBibleEditor(style: $project.style, assets: $assets)
@@ -527,7 +576,7 @@ private struct EditorView: View {
         renderStatus = "Exporting promoted takes…"
         activeTask = StudioTaskProgress(title: "Exporting movie", detail: "Joining promoted Takes into the final sequence", startedAt: .now, expectedSeconds: 90)
         let snapshot = project
-        Task {
+        renderTask = Task {
             do {
                 let support = try FileManager.default.url(for: .moviesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let output = support.appending(path: "\(snapshot.name)-\(UUID().uuidString.prefix(8)).mov")
@@ -565,162 +614,6 @@ private struct EditorView: View {
     private func renderDirectory(projectID: UUID, shotID: UUID) throws -> URL {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return support.appending(path: "RSS Studio/Renders/\(projectID)/\(shotID)", directoryHint: .isDirectory)
-    }
-}
-
-private struct StudioWorkspaceBar: View {
-    let projectName: String
-    @Binding var workspace: ProductionWorkspace
-    let isRendering: Bool
-    let renderStatus: String
-    let addShot: () -> Void
-    let showSettings: () -> Void
-    let renderPreview: () -> Void
-    let renderFinal: () -> Void
-
-    var body: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "r.square.fill")
-                    .font(.title2)
-                    .foregroundStyle(.blue)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("RSS Studio").font(.headline)
-                    Text(projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            .frame(width: 190, alignment: .leading)
-
-            HStack(spacing: 2) {
-                ForEach(ProductionWorkspace.allCases, id: \.self) { item in
-                    Button {
-                        workspace = item
-                    } label: {
-                        VStack(spacing: 4) {
-                            Label(item.rawValue, systemImage: item.icon)
-                                .labelStyle(.titleAndIcon)
-                                .font(.caption.weight(.semibold))
-                            Capsule()
-                                .fill(workspace == item ? Color.accentColor : .clear)
-                                .frame(height: 2)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 7)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(workspace == item ? .primary : .secondary)
-                    .help("Open the \(item.rawValue.capitalized) workspace")
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            HStack(spacing: 8) {
-                Label(isRendering ? renderStatus : "Saved automatically", systemImage: isRendering ? "gearshape.2" : "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 160, alignment: .trailing)
-                Menu("Create", systemImage: "plus") {
-                    Button("New Shot", systemImage: "film.stack", action: addShot)
-                    Button("Project Settings", systemImage: "gearshape", action: showSettings)
-                }
-                .help("Create a shot or change project settings")
-                Menu("Render", systemImage: "play.rectangle") {
-                    Button("Create Preview", systemImage: "play.rectangle", action: renderPreview)
-                    Button("Create Final", systemImage: "film", action: renderFinal)
-                }
-                .disabled(isRendering)
-                .help("Render the selected shot")
-            }
-            .frame(width: 330, alignment: .trailing)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 58)
-        .background(.bar)
-    }
-}
-
-private struct BoardWorkspace: View {
-    @Binding var project: RSSProject
-    @Binding var assets: [String: Data]
-    @Binding var selection: SidebarSelection?
-    let openShot: () -> Void
-
-    private var selectedIndex: Int? {
-        guard case .shot(let id) = selection else { return project.shots.indices.first }
-        return project.shots.firstIndex { $0.id == id }
-    }
-
-    var body: some View {
-        HSplitView {
-            List(selection: $selection) {
-                Section("SHOTS") {
-                    ForEach(project.shots) { shot in
-                        Label(shot.name, systemImage: "film.stack")
-                            .tag(SidebarSelection.shot(shot.id))
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
-
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210, maximum: 320), spacing: 14)], spacing: 14) {
-                    ForEach(Array(project.shots.enumerated()), id: \.element.id) { index, shot in
-                        Button {
-                            selection = .shot(shot.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ZStack {
-                                    Color.black
-                                    if let image = thumbnail(for: shot) {
-                                        Image(nsImage: image).resizable().scaledToFit()
-                                    } else {
-                                        Image(systemName: "photo").font(.largeTitle).foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .aspectRatio(16 / 9, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                HStack {
-                                    Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    Text(shot.name).font(.headline).lineLimit(1)
-                                    Spacer()
-                                    Text(String(format: "%.1fs", Double(shot.frameCount) / project.frameRate.value)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(9)
-                            .background(selection == .shot(shot.id) ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(selection == .shot(shot.id) ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: selection == .shot(shot.id) ? 2 : 1))
-                        }
-                        .buttonStyle(.plain)
-                        .simultaneousGesture(TapGesture(count: 2).onEnded { openShot() })
-                    }
-                }
-                .padding(18)
-            }
-            .frame(minWidth: 500)
-
-            if let index = selectedIndex {
-                Form {
-                    Section("SHOT DETAILS") {
-                        TextField("Name", text: $project.shots[index].name)
-                        LabeledContent("Duration") { Text("\(project.shots[index].frameCount) frames") }
-                        TextField("Direction", text: $project.shots[index].motionPrompt, axis: .vertical).lineLimit(4...8)
-                    }
-                    Section {
-                        Button("Open in Shot Workspace", systemImage: "viewfinder", action: openShot)
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .formStyle(.grouped)
-                .frame(minWidth: 280, idealWidth: 330, maxWidth: 420)
-            }
-        }
-    }
-
-    private func thumbnail(for shot: Shot) -> NSImage? {
-        guard let path = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source?.relativePath else { return nil }
-        return assets[URL(filePath: path).lastPathComponent].flatMap(NSImage.init(data:))
     }
 }
 
@@ -853,18 +746,20 @@ private struct StudioTaskProgressView: View {
     var body: some View {
         SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = max(0, context.date.timeIntervalSince(task.startedAt))
-            let progress = task.fraction ?? min(elapsed / max(task.expectedSeconds, 1), 0.95)
-            let remaining = max(0, Int(task.expectedSeconds - elapsed))
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Label(task.title, systemImage: "gearshape.2.fill")
                         .font(.callout.weight(.semibold))
                     Spacer()
-                    Text(task.fraction == nil ? "about \(Self.duration(remaining)) left" : "\(Int((progress * 100).rounded()))%")
+                    Text("Elapsed \(Self.duration(Int(elapsed)))")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                ProgressView(value: progress)
+                if let fraction = task.fraction {
+                    ProgressView(value: fraction)
+                } else {
+                    ProgressView()
+                }
                 Text(task.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -890,6 +785,7 @@ private struct LayerInspector: View {
     @Binding var comparisonTakeID: UUID?
     @Binding var viewerMode: ViewerMode
     @Binding var taskProgress: StudioTaskProgress?
+    @Binding var operationTask: Task<Void, Never>?
     @Binding var style: StyleBible
     let frameRate: FrameRate
     let canvas: RSSCore.Canvas
@@ -897,6 +793,9 @@ private struct LayerInspector: View {
     let isRendering: Bool
     let renderPreview: () -> Void
     let renderFinal: () -> Void
+    var editMask: () -> Void = {}
+    var toggleDepth: () -> Void = {}
+    var reviewOnly = false
     @State private var importError: String?
     @State private var isSegmenting = false
     @State private var isProcessingDepth = false
@@ -914,25 +813,42 @@ private struct LayerInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-            if inspectorTab == .layers && !shot.layers.contains(where: { $0.source != nil }) {
-                GroupBox("Start this Shot") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("1. Import an image  2. Choose a renderer  3. Render Preview  4. Review the Take")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Import First Image", systemImage: "photo.badge.plus") { importImage() }
-                            .buttonStyle(.borderedProminent)
+                if reviewOnly {
+                    Text(shot.name).font(.headline)
+                    reviewControls
+                } else {
+                    shotMetadata
+                    switch inspectorTab {
+                    case .layers: layerControls
+                    case .motion: motionControls
+                    case .audio: audioControls
+                    case .generate: generationControls
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(8)
+            }.padding(10)
+        }
+        .controlSize(.small)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !reviewOnly {
+                Picker("Inspector", selection: $inspectorTab) {
+                    ForEach(InspectorTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).padding(8).background(StudioTheme.panel)
             }
+        }
+        .background(StudioTheme.panel)
+        .alert("Operation failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK") { importError = nil }
+        } message: { Text(importError ?? "") }
+        .task { rendererChoices = RendererChoice.installed() }
+    }
+
+    @ViewBuilder private var shotMetadata: some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label("Shot", systemImage: "film")
                         .font(.headline)
                     Spacer()
-                    Text("1920 × 1080 · \(Int(frameRate.value)) fps")
+                    Text("\(canvas.width) × \(canvas.height) · \(Int(frameRate.value)) fps")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -954,87 +870,31 @@ private struct LayerInspector: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            if inspectorTab == .motion {
-            Picker("Renderer", selection: $shot.preferredRendererID) {
-                Text("Automatic").tag(String?.none)
-                ForEach(rendererChoices) { choice in
-                    Text(choice.name).tag(Optional(choice.id))
-                }
-            }
-            .pickerStyle(.menu)
-            .padding(8)
-            MotionDirectionEditor(shot: $shot)
-            HStack {
-                Picker("Generation Quality", selection: $shot.motionQuality) {
-                    Text("Fast").tag(VideoGenerationQuality.fast)
-                    Text("Balanced").tag(VideoGenerationQuality.balanced)
-                    Text("High").tag(VideoGenerationQuality.high)
-                }
-                .pickerStyle(.segmented)
-                TextField("Seed", value: $shot.motionSeed, format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 100)
-                Button("Random Seed", systemImage: "dice") {
-                    shot.motionSeed = Int.random(in: 0...Int(Int32.max))
-                }
-                .labelStyle(.iconOnly)
-            }
-            .padding(8)
-            PerformanceBeatEditor(shot: $shot, playhead: $playhead)
-            }
-            if inspectorTab == .layers {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 8)], alignment: .leading, spacing: 8) {
-                Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
-                Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
-                Button("Add Empty Layer", systemImage: "square.3.layers.3d") { addLayer() }
-            }
-            .padding(8)
-            List(selection: $selectedLayerID) {
-                Section("Layers") {
-                    ForEach($shot.layers) { $layer in
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack {
-                                Button {
-                                    layer.isVisible.toggle()
-                                } label: {
-                                    Image(systemName: layer.isVisible ? "eye" : "eye.slash")
-                                }
-                                .buttonStyle(.plain)
-                                .help(layer.isVisible ? "Hide layer" : "Show layer")
-                                TextField("Layer Name", text: $layer.name)
-                                    .textFieldStyle(.plain)
-                            }
-                            HStack(spacing: 8) {
-                                Picker("Type", selection: $layer.kind) {
-                                    ForEach(LayerKind.allCases, id: \.self) { kind in
-                                        Text(kind.rawValue.capitalized).tag(kind)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                Picker("Protection", selection: $layer.lockPolicy) {
-                                    ForEach(LockPolicy.allCases, id: \.self) { policy in
-                                        Text(policy.rawValue).tag(policy)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .tag(layer.id)
-                        .contextMenu {
-                            Button("Duplicate Layer", systemImage: "plus.square.on.square") { duplicateLayer(layer.id) }
-                            Button("Delete Layer", systemImage: "trash", role: .destructive) { deleteLayer(layer.id) }
-                        }
+
+    }
+
+    @ViewBuilder private var layerControls: some View {
+            if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Layer Name", text: $shot.layers[index].name)
+                    Picker("Type", selection: $shot.layers[index].kind) {
+                        ForEach(LayerKind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                     }
-                    .onMove { shot.layers.move(fromOffsets: $0, toOffset: $1) }
-                }
+                    Picker("Protection", selection: $shot.layers[index].lockPolicy) {
+                        ForEach(LockPolicy.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                    Toggle("Visible", isOn: $shot.layers[index].isVisible)
+                }.padding(12)
+            } else {
+                ContentUnavailableView("Select a Layer", systemImage: "square.3.layers.3d", description: Text("Choose a layer in the left sidebar to edit its properties."))
             }
-            .frame(minHeight: 170, idealHeight: 220, maxHeight: 280)
             if let selectedLayerID {
                 LayerTransformEditor(shot: $shot, layerID: selectedLayerID, frame: playhead)
                     .id("\(selectedLayerID)-\(playhead)")
-                HStack {
-                    Button("Segment with SAM", systemImage: "wand.and.stars") { segment(layerID: selectedLayerID) }
+                DisclosureGroup("Mask and Depth") {
+                Button("Edit Mask", systemImage: "paintbrush", action: editMask)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))]) {
+                    Button("Segment", systemImage: "wand.and.stars") { segment(layerID: selectedLayerID) }
                         .disabled(isSegmenting || shot.layers.first(where: { $0.id == selectedLayerID })?.maskPoints.isEmpty != false)
                     Button("Clear Points") {
                         if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) { shot.layers[index].maskPoints = [] }
@@ -1049,9 +909,11 @@ private struct LayerInspector: View {
                     HStack {
                         Label("Depth map ready", systemImage: "checkmark.circle.fill")
                             .font(.caption).foregroundStyle(.green)
+                        Button("Show Overlay", action: toggleDepth)
                         Button("Delete Depth", systemImage: "trash", role: .destructive) { deleteDepth(layerID: selectedLayerID) }
                     }
                     .padding(.horizontal, 8)
+                }
                 }
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.approval == .generated {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading) {
@@ -1069,8 +931,8 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                DisclosureGroup("AI Image Edit") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("AI Image Edit").font(.headline)
                     TextField("Describe the new shot image", text: $editPrompt, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(2...5)
@@ -1098,27 +960,65 @@ private struct LayerInspector: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                     }
-                    Button("Edit with Qwen", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
+                    Button("Generate Variation", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
                         .buttonStyle(.borderedProminent)
                         .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
                     if isAIEditing { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 8)
+                }
             }
+
+    }
+
+    @ViewBuilder private var motionControls: some View {
+            MotionDirectionEditor(shot: $shot)
+            HStack {
+                Picker("Generation Quality", selection: $shot.motionQuality) {
+                    Text("Fast").tag(VideoGenerationQuality.fast)
+                    Text("Balanced").tag(VideoGenerationQuality.balanced)
+                    Text("High").tag(VideoGenerationQuality.high)
+                }
+                .pickerStyle(.segmented)
+                TextField("Seed", value: $shot.motionSeed, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+                Button("Random Seed", systemImage: "dice") {
+                    shot.motionSeed = Int.random(in: 0...Int(Int32.max))
+                }
+                .labelStyle(.iconOnly)
             }
-            if inspectorTab == .motion {
+            .padding(8)
+            PerformanceBeatEditor(shot: $shot, playhead: $playhead)
+
             Divider()
             CameraKeyframeEditor(shot: $shot, frame: playhead)
                 .id("camera-\(playhead)")
             Divider()
             InteractionEditor(shot: $shot, frame: playhead)
-            }
-            if inspectorTab == .audio {
+
+    }
+
+    @ViewBuilder private var audioControls: some View {
+Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
             AudioClipEditor(shot: $shot)
             Divider()
             DialogueEditor(shot: $shot, characters: characters, frame: playhead)
+
+    }
+
+    @ViewBuilder private var generationControls: some View {
+MotionDirectionEditor(shot: $shot)
+DisclosureGroup("Engine / Advanced") {
+            Picker("Renderer", selection: $shot.preferredRendererID) {
+                Text("Automatic").tag(String?.none)
+                ForEach(rendererChoices) { choice in
+                    Text(choice.name).tag(Optional(choice.id))
+                }
             }
-            if inspectorTab == .takes {
+            .pickerStyle(.menu)
+            .padding(8)
+}
                 GroupBox("Render Workflow") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("1. Create Preview  →  2. Review motion  →  3. Create Final")
@@ -1130,17 +1030,6 @@ private struct LayerInspector: View {
                         }
                         Label("Quality checks are advisory. They never block Review, Final render, selection, or export.", systemImage: "info.circle")
                             .font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Text("Partial Retake").font(.caption.weight(.semibold))
-                            Stepper("From F\(retakeStartFrame + 1)", value: $retakeStartFrame, in: 0...max(shot.frameCount - 1, 0))
-                                .onChange(of: retakeStartFrame) { retakeEndFrame = max(retakeEndFrame, retakeStartFrame) }
-                            Stepper("To F\(min(retakeEndFrame, shot.frameCount - 1) + 1)", value: $retakeEndFrame, in: retakeStartFrame...max(shot.frameCount - 1, retakeStartFrame))
-                            Button("Use Playhead") {
-                                retakeStartFrame = playhead
-                                retakeEndFrame = min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1)
-                            }
-                            .controlSize(.small)
-                        }
                         VStack(alignment: .leading, spacing: 5) {
                             readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
                             readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
@@ -1160,6 +1049,21 @@ private struct LayerInspector: View {
                     }
                 }
                 .padding(8)
+
+    }
+
+    @ViewBuilder private var reviewControls: some View {
+                        HStack {
+                            Text("Partial Retake").font(.caption.weight(.semibold))
+                            Stepper("From F\(retakeStartFrame + 1)", value: $retakeStartFrame, in: 0...max(shot.frameCount - 1, 0))
+                                .onChange(of: retakeStartFrame) { retakeEndFrame = max(retakeEndFrame, retakeStartFrame) }
+                            Stepper("To F\(min(retakeEndFrame, shot.frameCount - 1) + 1)", value: $retakeEndFrame, in: retakeStartFrame...max(shot.frameCount - 1, retakeStartFrame))
+                            Button("Use Playhead") {
+                                retakeStartFrame = playhead
+                                retakeEndFrame = min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1)
+                            }
+                            .controlSize(.small)
+                        }
                 Label("Rendered Takes", systemImage: "film.stack")
                     .font(.headline).padding(.horizontal, 8)
                 if shot.takes.isEmpty {
@@ -1194,53 +1098,7 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
-            }
-            }
-            .padding(.bottom, 12)
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                Picker("Inspector", selection: $inspectorTab) {
-                    ForEach(InspectorTab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                Divider()
-            }
-            .background(.bar)
-        }
-        .background(Color(nsColor: .underPageBackgroundColor))
-        .navigationTitle("Shot")
-        .toolbar {
-            Button("Import Image", systemImage: "photo.badge.plus") { importImage() }
-                .help("Import an image into the current Shot")
-            Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
-                .help("Import dialogue, music, or sound")
-            Button("Add Layer", systemImage: "square.3.layers.3d") { addLayer() }
-                .help("Add an empty production layer")
-        }
-        .alert("Couldn’t Import File", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
-            Button("OK") { importError = nil }
-        } message: {
-            Text(importError ?? "Unknown error")
-        }
-        .task { rendererChoices = RendererChoice.installed() }
-    }
 
-    private func importImage() {
-        guard let url = chooseFile(ofType: .image) else { return }
-        do {
-            let storedName = "\(UUID().uuidString)-\(url.lastPathComponent)"
-            assets[storedName] = try Data(contentsOf: url)
-            let reference = AssetReference(name: url.deletingPathExtension().lastPathComponent, relativePath: "Assets/\(storedName)")
-            let layer = Layer(name: reference.name, kind: .character, source: reference, lockPolicy: .identity)
-            shot.layers.insert(layer, at: 0)
-            selectedLayerID = layer.id
-        } catch { importError = error.localizedDescription }
     }
 
     private func importAudio() {
@@ -1269,10 +1127,11 @@ private struct LayerInspector: View {
         let request = AssetProcessRequest(source: source, sourceData: sourceData, points: shot.layers[index].maskPoints, outputDirectory: output)
         isSegmenting = true
         taskProgress = StudioTaskProgress(title: "Separating character", detail: "SAM is creating a layer mask", startedAt: .now, expectedSeconds: 45)
-        Task {
+        operationTask = Task {
             do {
                 let processor = try SAM21Runtime.resolve(developmentRoot: developmentRoot).processor()
                 let result = try await processor.process(request)
+                guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { throw CancellationError() }
                 let token = UUID().uuidString
                 let maskName = "\(token)-mask.png"
                 assets[maskName] = result.maskData
@@ -1293,7 +1152,8 @@ private struct LayerInspector: View {
               let source = shot.layers[index].source,
               let sourceData = assets[URL(filePath: source.relativePath).lastPathComponent] else { return }
         let originalLayer = shot.layers[index]
-        let mask = originalLayer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
+        // A newly composed scene has different geometry from the character mask.
+        let mask: Data? = nil
         let dimensions = editDimensions()
         var referenceData: [Data] = []
         var referenceInstructions: [String] = []
@@ -1307,12 +1167,17 @@ private struct LayerInspector: View {
             referenceInstructions.append("Use image \(referenceData.count + 1) only as the drawing, line, color, and cel-shading style reference; do not copy its character or composition.")
         }
         let composition = "Create a complete \(canvas.width):\(canvas.height) canvas composition that fills the entire frame. Extend or generate the scene naturally to every edge. Do not add black bars, borders, a portrait panel, or empty margins."
-        let productionStyle = "Japanese television anime production frame. Clean controlled line art with uniform line weight, flat colors, crisp shapes, restrained highlights, and simple two-step cel shading. Avoid glossy AI illustration rendering, airbrushed gradients, bloom, plastic skin, painterly texture, and excessive hair highlights."
+        let productionStyle = "Preserve the supplied drawing's specific line weight variation, facial construction, silhouette, palette, shadow shapes and level of detail. If a drawing-style reference is supplied, match that reference rather than a generic anime look. Render newly exposed areas consistently with that drawing. Do not beautify or redesign the character, add glossy highlights, airbrushed gradients, bloom, plastic skin, or extra decorative detail."
         let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "; ")
         let projectStyle = styleNotes.isEmpty ? "" : "Project style requirements: \(styleNotes)."
         let analyzedStyle = style.profile?.promptFragment ?? ""
         let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(analyzedStyle) \(editPrompt)"
         let taskStart = Date.now
+        let recipePrompt = editPrompt
+        let recipeSteps = editSteps
+        let recipeSeed = editSeed
+        let recipeReference = editReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
+        let recipeStyleReference = approvedStyleReference
         let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { progress in
             Task { @MainActor in
                 taskProgress = StudioTaskProgress(title: "Generating shot image", detail: progress.stage, startedAt: taskStart, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900, fraction: progress.fraction)
@@ -1320,15 +1185,19 @@ private struct LayerInspector: View {
         }
         isAIEditing = true
         taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)
-        Task {
+        operationTask = Task {
             do {
                 let result = try await QwenImageEditRuntime.resolve(developmentRoot: developmentRoot).processor().edit(request)
                 let name = "\(UUID().uuidString)-qwen-edit.png"
                 assets[name] = result.imageData
                 let edited = AssetReference(name: "\(source.name) AI Edit", relativePath: "Assets/\(name)")
-                let reference = editReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
-                let recipe = ImageEditRecipe(processorID: result.processorID, model: QwenImageEditRuntime.model, prompt: editPrompt, steps: editSteps, guidance: 4, seed: editSeed, reference: reference)
-                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .layer, mask: originalLayer.mask, approval: .generated, imageEditRecipe: recipe)
+                var recipe = ImageEditRecipe(processorID: result.processorID, model: QwenImageEditRuntime.model, prompt: recipePrompt, steps: recipeSteps, guidance: 4, seed: recipeSeed, reference: recipeReference)
+                recipe.source = source
+                recipe.styleReference = recipeStyleReference
+                recipe.composedPrompt = request.prompt
+                recipe.width = request.width
+                recipe.height = request.height
+                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .identity, approval: .generated, imageEditRecipe: recipe)
                 let currentIndex = shot.layers.firstIndex(where: { $0.id == layerID }) ?? 0
                 shot.layers.insert(layer, at: currentIndex)
                 selectedLayerID = layer.id
@@ -1402,12 +1271,6 @@ private struct LayerInspector: View {
         selectedLayerID = shot.duplicateLayer(id)
     }
 
-    private func addLayer() {
-        let layer = Layer(name: "Layer \(shot.layers.count + 1)", kind: .character)
-        shot.layers.insert(layer, at: 0)
-        selectedLayerID = layer.id
-    }
-
     private func deleteLayer(_ id: UUID) {
         shot.removeLayer(id)
         if selectedLayerID == id { selectedLayerID = nil }
@@ -1416,7 +1279,6 @@ private struct LayerInspector: View {
     private func approve(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
         shot.layers[index].approval = .approved
-        shot.layers[index].lockPolicy = .layer
     }
 
     private func saveLookToStyleBible(layerID: UUID) {
@@ -1436,9 +1298,10 @@ private struct LayerInspector: View {
         let request = DepthProcessRequest(source: source, sourceData: sourceData, outputDirectory: output)
         isProcessingDepth = true
         taskProgress = StudioTaskProgress(title: "Analyzing depth", detail: "Depth Anything is building the depth map", startedAt: .now, expectedSeconds: 30)
-        Task {
+        operationTask = Task {
             do {
                 let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
+                guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { throw CancellationError() }
                 let name = "\(UUID().uuidString)-depth.png"
                 assets[name] = result.depthMapData
                 shot.layers[index].depth = AssetReference(name: "\(source.name) Depth", relativePath: "Assets/\(name)")
@@ -1465,7 +1328,6 @@ private struct LayerInspector: View {
             comparisonTakeID = nil
             viewerMode = .result
         }
-        if let path = shot.takes[index].outputRelativePath { try? FileManager.default.removeItem(at: URL(filePath: path)) }
         shot.takes.remove(at: index)
     }
 
@@ -1499,7 +1361,7 @@ private struct LayerInspector: View {
         shot.takes.append(take)
         isRetaking = true
         taskProgress = StudioTaskProgress(title: "Rendering Take \(number)", detail: applyingFixes ? "Applying automatic quality fixes" : "Recreating the saved render plan", startedAt: .now, expectedSeconds: 600)
-        Task {
+        operationTask = Task {
             do {
                 let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let output = support.appending(path: "RSS Studio/Renders/\(plan.projectID)/\(plan.shotID)", directoryHint: .isDirectory)
@@ -1548,7 +1410,7 @@ private struct LayerInspector: View {
 
     private func reject(layerID: UUID) {
         guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { return }
-        shot.layers.remove(at: index)
+        shot.removeLayer(shot.layers[index].id)
         selectedLayerID = nil
     }
 
@@ -1556,7 +1418,7 @@ private struct LayerInspector: View {
         guard shot.takes.indices.contains(index), let path = shot.takes[index].outputRelativePath, isPlayableMovie(path) else { return }
         let takeID = shot.takes[index].id
         taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
-        Task {
+        operationTask = Task {
             do {
                 let report = try await VideoQualityAnalyzer().analyze(URL(filePath: path))
                 var identity: VisualIdentityReport?
@@ -1584,10 +1446,11 @@ private struct LayerInspector: View {
         shot.takes.append(take)
         isRetaking = true
         taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: "Extracting frame \(range.start + 1)", startedAt: .now, expectedSeconds: 600, fraction: 0.02)
-        Task {
+        operationTask = Task {
             do {
                 let patcher = VideoRangePatcher()
                 let startFrame = try await patcher.framePNG(from: URL(filePath: originalPath), atFrame: range.start, frameRate: frameRate)
+                let endFrame = try await patcher.framePNG(from: URL(filePath: originalPath), atFrame: range.end, frameRate: frameRate)
                 var segmentPlan = fullPlan
                 segmentPlan.frameCount = range.frameCount
                 segmentPlan.audioClips = []
@@ -1611,6 +1474,13 @@ private struct LayerInspector: View {
                 var segmentAssets = assets
                 guard let source = segmentPlan.layers.first(where: { $0.source != nil })?.source else { throw LTXRenderError.missingSource }
                 segmentAssets[URL(filePath: source.relativePath).lastPathComponent] = startFrame
+                // The extracted frame already contains every layer and camera transform.
+                segmentPlan.layers = Array(segmentPlan.layers.filter { $0.source != nil }.prefix(1))
+                segmentPlan.layers[0].mask = nil
+                segmentPlan.layers[0].depth = nil
+                segmentPlan.layers[0].opacity = 1
+                segmentPlan.layers[0].lockPolicy = .identity
+                segmentPlan.tracks = []
 
                 let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let output = support.appending(path: "RSS Studio/Renders/\(fullPlan.projectID)/\(fullPlan.shotID)", directoryHint: .isDirectory)
@@ -1618,6 +1488,7 @@ private struct LayerInspector: View {
                 let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
                 if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
                 var request = RenderRequest(plan: segmentPlan, rendererID: parent.rendererID == "local.ltx-2.5-mlx" ? parent.rendererID : nil, outputDirectory: output, assets: segmentAssets)
+                request.endingFrameData = endFrame
                 let started = Date.now
                 request.progress = { progress in
                     Task { @MainActor in
@@ -1873,11 +1744,11 @@ private struct AudioClipEditor: View {
                             Image(systemName: clip.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         }.buttonStyle(.plain)
                         TextField("Clip Name", text: $clip.name).textFieldStyle(.plain)
-                        Stepper("Start F\(clip.startFrame + 1)", value: $clip.startFrame, in: 0...max(shot.frameCount - 1, 0))
+                        Stepper("Start F\(clip.startFrame + 1)", value: Binding(get: { clip.startFrame }, set: { shot.moveAudioClip(clip.id, to: $0) }), in: 0...max(shot.frameCount - 1, 0))
                         Stepper("\(clip.frameCount)f", value: $clip.frameCount, in: 1...max(shot.frameCount - clip.startFrame, 1))
                         Slider(value: $clip.gain, in: 0...2).frame(width: 80)
                         Text("\(clip.gain, format: .number.precision(.fractionLength(1)))×").monospacedDigit().frame(width: 32)
-                        Button("Delete", systemImage: "trash", role: .destructive) { shot.audioClips.removeAll { $0.id == clip.id } }
+                        Button("Delete", systemImage: "trash", role: .destructive) { shot.removeAudioClip(clip.id) }
                             .labelStyle(.iconOnly)
                     }
                 }
@@ -2007,7 +1878,7 @@ private struct TakeRow: View {
                                 .disabled(isSelected)
                         }
                         Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
-                        Button("Use as Selected Take", systemImage: "star", action: promote)
+                        Button("Select Take", systemImage: "star", action: promote)
                             .disabled(take.isPromoted)
                         Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
                             .disabled(take.renderPlan == nil || isRetaking)
@@ -2027,6 +1898,10 @@ private struct TakeRow: View {
             }
             TextField("Take notes", text: $take.notes)
                 .textFieldStyle(.roundedBorder)
+            if take.status == .completed {
+                Button(take.isPromoted ? "Selected Take" : "Select Take", systemImage: "star", action: promote)
+                    .disabled(take.isPromoted)
+            }
             if let plan = take.renderPlan {
                 Text("\(plan.quality.rawValue.capitalized) · \((plan.motionQuality ?? .balanced).rawValue.capitalized) · seed \(plan.motionSeed ?? 0) · \(plan.frameCount) frames · \(plan.layers.count) layers")
                     .font(.caption).foregroundStyle(.secondary)
@@ -2081,9 +1956,9 @@ private struct TakeRow: View {
                     .foregroundStyle(continuity.hasVisibleSeam ? .orange : .green)
             }
             if let identity = take.identityReport {
-                Label(identity.suggestsReview ? "Character consistency: review suggested" : "Character consistency: stable", systemImage: identity.suggestsReview ? "person.crop.circle.badge.exclamationmark" : "person.crop.circle.badge.checkmark")
+                Label("Whole-frame similarity: \(identity.maximumTemporalDistance, specifier: "%.2f") · review visually", systemImage: "eye")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(identity.suggestsReview ? .orange : .green)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(12)
@@ -2127,6 +2002,7 @@ private struct ResultPlayerView: View {
     var body: some View {
         VStack(spacing: 0) {
             NativeVideoPlayer(url: url, frameRate: frameRate, frameCount: frameCount, playhead: $playhead, synchronizesPlayhead: synchronizesPlayhead)
+                .id(url)
                 .background(Color.black)
             HStack {
                 Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -2167,6 +2043,7 @@ private struct NativeVideoPlayer: NSViewRepresentable {
             let framesPerSecond = frameRate.value
             let lastFrame = frameCount - 1
             context.coordinator.observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1 / frameRate.value, preferredTimescale: 600), queue: .main) { time in
+                guard time.seconds.isFinite else { return }
                 let frame = min(max(Int((time.seconds * framesPerSecond).rounded(.down)), 0), lastFrame)
                 Task { @MainActor in
                     if coordinator.playhead.wrappedValue != frame { coordinator.playhead.wrappedValue = frame }
@@ -2179,7 +2056,8 @@ private struct NativeVideoPlayer: NSViewRepresentable {
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
         context.coordinator.playhead = $playhead
-        guard synchronizesPlayhead, let player = view.player else { return }
+        guard let player = view.player, player.currentTime().seconds.isFinite else { return }
+        if !synchronizesPlayhead { player.pause() }
         let currentFrame = Int((player.currentTime().seconds * frameRate.value).rounded(.down))
         if abs(currentFrame - playhead) > 1 {
             player.seek(to: CMTime(seconds: Double(playhead) / frameRate.value, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -2369,10 +2247,12 @@ private struct CanvasPreview: View {
     let selectedLayerID: UUID?
     let tool: CanvasTool
     let showsDepth: Bool
+    let isMaskEditing: Bool
 
     var body: some View {
         GeometryReader { geometry in
             let size = fittedSize(in: geometry.size)
+            let pixelScale = size.width / Double(canvas.width)
             ZStack {
                 Color.black
                 ForEach(shot.layers.reversed()) { layer in
@@ -2383,12 +2263,12 @@ private struct CanvasPreview: View {
                         let values = trackValues(for: layer.id)
                         LayerPreviewImage(image: image, mask: layer.mask.flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }.flatMap(NSImage.init(data:)))
                             .scaleEffect(values["scale"] ?? 1)
-                            .rotationEffect(.degrees(values["rotation"] ?? 0))
-                            .offset(x: values["x"] ?? 0, y: -(values["y"] ?? 0))
+                            .rotationEffect(.degrees(-(values["rotation"] ?? 0)))
+                            .offset(x: (values["x"] ?? 0) * pixelScale, y: -(values["y"] ?? 0) * pixelScale)
                             .opacity(layer.opacity * (values["opacity"] ?? 1))
                             .scaleEffect(cameraValues["zoom"] ?? 1)
-                            .rotationEffect(.degrees(cameraValues["rotation"] ?? 0))
-                            .offset(x: -(cameraValues["x"] ?? 0), y: cameraValues["y"] ?? 0)
+                            .rotationEffect(.degrees(-(cameraValues["rotation"] ?? 0)))
+                            .offset(x: -(cameraValues["x"] ?? 0) * pixelScale, y: (cameraValues["y"] ?? 0) * pixelScale)
                     }
                 }
                 if let layer = shot.layers.first(where: { $0.id == selectedLayerID }) {
@@ -2396,7 +2276,7 @@ private struct CanvasPreview: View {
                     ForEach(layer.maskPoints) { point in
                         Circle().fill(point.label == .foreground ? .green : .red)
                             .frame(width: 12, height: 12)
-                            .position(x: imageRect.minX + point.x * imageRect.width, y: imageRect.minY + point.y * imageRect.height)
+                            .position(CGPoint(x: imageRect.minX + point.x * imageRect.width, y: imageRect.minY + point.y * imageRect.height).applying(displayTransform(in: size)))
                     }
                     if showsDepth,
                        let depth = layer.depth,
@@ -2407,8 +2287,8 @@ private struct CanvasPreview: View {
                             .opacity(0.72)
                             .blendMode(.screen)
                             .scaleEffect(cameraValues["zoom"] ?? 1)
-                            .rotationEffect(.degrees(cameraValues["rotation"] ?? 0))
-                            .offset(x: -(cameraValues["x"] ?? 0), y: cameraValues["y"] ?? 0)
+                            .rotationEffect(.degrees(-(cameraValues["rotation"] ?? 0)))
+                            .offset(x: -(cameraValues["x"] ?? 0) * pixelScale, y: (cameraValues["y"] ?? 0) * pixelScale)
                             .allowsHitTesting(false)
                     }
                 }
@@ -2422,15 +2302,19 @@ private struct CanvasPreview: View {
             }
             .frame(width: size.width, height: size.height)
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            .clipped()
             .shadow(radius: 12)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
+                guard isMaskEditing else { return }
                 guard let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) else { return }
                 let originX = (geometry.size.width - size.width) / 2
                 let originY = (geometry.size.height - size.height) / 2
                 let imageRect = selectedImageRect(in: size) ?? CGRect(origin: .zero, size: size)
                 let normalize: (CGPoint) -> MaskPoint? = { location in
-                    let local = CGPoint(x: location.x - originX, y: location.y - originY)
+                    let transform = displayTransform(in: size)
+                    guard abs(transform.a * transform.d - transform.b * transform.c) > 0.000001 else { return nil }
+                    let local = CGPoint(x: location.x - originX, y: location.y - originY).applying(transform.inverted())
                     guard imageRect.contains(local) else { return nil }
                     return MaskPoint(x: (local.x - imageRect.minX) / imageRect.width, y: (local.y - imageRect.minY) / imageRect.height, label: .foreground)
                 }
@@ -2443,12 +2327,28 @@ private struct CanvasPreview: View {
                     guard let mask = shot.layers[index].mask,
                           let data = assets[URL(filePath: mask.relativePath).lastPathComponent],
                           let start = normalize(drag.startLocation), let end = normalize(drag.location) else { return }
-                    let maskName = URL(filePath: mask.relativePath).lastPathComponent
-                    if let edited = try? MaskRasterEditor().applying(points: [start, end], radius: 0.02, mode: tool == .brushAdd ? .add : .erase, to: data) { assets[maskName] = edited }
+                    if let edited = try? MaskRasterEditor().applying(points: [start, end], radius: 0.02, mode: tool == .brushAdd ? .add : .erase, to: data) {
+                        let name = "\(UUID())-mask.png"
+                        assets[name] = edited
+                        shot.layers[index].mask = AssetReference(name: mask.name, relativePath: "Assets/\(name)")
+                    }
                 }
             })
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func displayTransform(in size: CGSize) -> CGAffineTransform {
+        let values = selectedLayerID.map { trackValues(for: $0) } ?? [:]
+        let pixels = size.width / Double(canvas.width)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let scale = values["scale"] ?? 1
+        let zoom = max(cameraValues["zoom"] ?? 1, 0.01)
+        return CGAffineTransform(translationX: -center.x, y: -center.y)
+            .concatenating(CGAffineTransform(rotationAngle: -(values["rotation"] ?? 0) * .pi / 180).scaledBy(x: scale, y: scale))
+            .concatenating(CGAffineTransform(translationX: (values["x"] ?? 0) * pixels, y: -(values["y"] ?? 0) * pixels))
+            .concatenating(CGAffineTransform(rotationAngle: -(cameraValues["rotation"] ?? 0) * .pi / 180).scaledBy(x: zoom, y: zoom))
+            .concatenating(CGAffineTransform(translationX: center.x - (cameraValues["x"] ?? 0) * pixels, y: center.y + (cameraValues["y"] ?? 0) * pixels))
     }
 
     private func fittedSize(in available: CGSize) -> CGSize {
@@ -2485,12 +2385,12 @@ private struct LayerPreviewImage: View {
     var body: some View {
         Image(nsImage: image).resizable().scaledToFit()
             .mask {
-                if let mask { Image(nsImage: mask).resizable().scaledToFit() } else { Rectangle() }
+                if let mask { Image(nsImage: mask).resizable().scaledToFit().luminanceToAlpha() } else { Rectangle() }
             }
     }
 }
 
-private struct TimelineView: View {
+struct ExposureEditor: View {
     @Binding var shot: Shot
     let selectedLayerID: UUID?
     @Binding var playhead: Int
@@ -2544,10 +2444,10 @@ private struct TimelineView: View {
                     .labelStyle(.iconOnly).disabled(!keyframes.contains { $0 > playhead })
                 Spacer()
                 Picker("Exposure", selection: $exposureLength) {
-                    ForEach(1...4, id: \.self) { Text("\($0)s").tag($0) }
+                    ForEach(1...4, id: \.self) { Text("\($0) Frames").tag($0) }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 150)
+                .pickerStyle(.menu)
+                .frame(width: 110)
                 Button("Set Exposure") { addExposure() }
                     .disabled(selectedLayerID == nil)
             }

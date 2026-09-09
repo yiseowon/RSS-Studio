@@ -109,6 +109,7 @@ public struct RenderRequest: Sendable {
     public var quality: RenderQuality
     public var outputDirectory: URL
     public var assets: [String: Data]
+    public var endingFrameData: Data?
     public var progress: (@Sendable (RenderProgress) -> Void)?
 
     public init(project: RSSProject, shotID: UUID, quality: RenderQuality, outputDirectory: URL, assets: [String: Data] = [:], progress: (@Sendable (RenderProgress) -> Void)? = nil) {
@@ -184,12 +185,14 @@ public enum RenderError: LocalizedError {
     case shotNotFound(UUID)
     case noRenderer
     case rendererNotFound(String)
+    case unsupportedRequest(String)
 
     public var errorDescription: String? {
         switch self {
         case .shotNotFound(let id): "Shot not found: \(id)"
         case .noRenderer: "No compatible renderer is registered."
         case .rendererNotFound(let id): "Renderer not found: \(id)"
+        case .unsupportedRequest(let reason): reason
         }
     }
 }
@@ -216,6 +219,7 @@ public actor RenderRouter {
         if let preferred = shot.preferredRendererID {
             guard let renderer = renderers[preferred] else { throw RenderError.rendererNotFound(preferred) }
             if await renderer.canRender(request) { return renderer }
+            throw RenderError.unsupportedRequest("The selected renderer cannot process this shot. Check its inputs and installation.")
         }
         var guidance: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
         if !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -224,6 +228,7 @@ public actor RenderRouter {
         var best: (renderer: any ShotRenderer, score: Int)?
         for id in registrationOrder {
             guard let renderer = renderers[id], await renderer.canRender(request) else { continue }
+            if guidance.contains(.videoGeneration), !renderer.capabilities.contains(.videoGeneration) { continue }
             let score = renderer.capabilities.intersection(guidance).count
             if best == nil || score > best!.score { best = (renderer, score) }
         }

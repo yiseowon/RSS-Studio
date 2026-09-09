@@ -33,9 +33,9 @@ public struct MetalCompositorRenderer: ShotRenderer {
     }
 
     public func render(_ request: RenderRequest) async throws -> RenderResult {
-        let video = try await Task.detached(priority: request.quality == .preview ? .userInitiated : .utility) {
+        let video = try await cancellableWorker {
             try Self.renderSynchronously(request)
-        }.value
+        }
         return try await Self.muxAudioIfNeeded(video, request: request)
     }
 
@@ -79,12 +79,18 @@ public struct MetalCompositorRenderer: ShotRenderer {
             throw CompositeRenderError.cannotStartEncoding(writer.error?.localizedDescription ?? "Unknown error")
         }
         writer.startSession(atSourceTime: .zero)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
         guard let pool = adaptor.pixelBufferPool else { throw CompositeRenderError.cannotStartEncoding("No pixel buffer pool") }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         var imageCache: [String: CIImage] = [:]
 
         for frameNumber in 0..<shot.frameCount {
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+            try Task.checkCancellation()
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                guard writer.status == .writing else { throw CompositeRenderError.cannotStartEncoding(writer.error?.localizedDescription ?? "Encoder stopped") }
+                Thread.sleep(forTimeInterval: 0.001)
+            }
             var buffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
                 throw CompositeRenderError.cannotAppendFrame(frameNumber)
@@ -101,7 +107,9 @@ public struct MetalCompositorRenderer: ShotRenderer {
         input.markAsFinished()
         let semaphore = DispatchSemaphore(value: 0)
         writer.finishWriting { semaphore.signal() }
-        semaphore.wait()
+        while semaphore.wait(timeout: .now() + 0.1) == .timedOut {
+            try Task.checkCancellation()
+        }
         guard writer.status == .completed else {
             throw CompositeRenderError.cannotStartEncoding(writer.error?.localizedDescription ?? "Encoding failed")
         }
@@ -112,7 +120,7 @@ public struct MetalCompositorRenderer: ShotRenderer {
         Shot(id: plan.shotID, name: "Render", frameCount: plan.frameCount, layers: plan.layers.map(\.layer), tracks: plan.tracks, xSheet: plan.xSheet, constraints: plan.constraints, audioClips: plan.audioClips, dialogueCues: plan.dialogueCues)
     }
 
-    private static func muxAudioIfNeeded(_ video: RenderResult, request: RenderRequest) async throws -> RenderResult {
+    static func muxAudioIfNeeded(_ video: RenderResult, request: RenderRequest) async throws -> RenderResult {
         let plan = try RenderPlanCompiler().compile(request)
         let clips = plan.audioClips.filter { !$0.isMuted }
         guard !clips.isEmpty else { return video }

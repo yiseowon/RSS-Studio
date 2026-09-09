@@ -1,0 +1,7 @@
+# User-reported fixes and unresolved art quality
+
+- Character Name now has an explicit label, bordered editable field, accessibility label and help. Location name uses a bordered field too.
+- Board Director Notes changed from multiline TextField to TextEditor with a visible editing boundary. No whitespace-trimming setter or space keyboard handler was found in this path. Build verified; interactive keyboard reproduction/verification remains pending. Do not claim the reported keyboard fault is conclusively fixed.
+- Character references currently condition generation; they do not train model weights. Style profiles are descriptive analysis, not learned weights. Qwen multi-character tests mixed eye colors and omitted accessories; corrective pass only partly restored identity. No claim that current 4-bit Qwen is the best available animation art model.
+- Study a separate curated style/character adapter training path and compare against a reference-conditioned baseline before integrating it. Existing public Qwen LoRA trainers demonstrate an image-model training path, but not a verified Apple Silicon training setup for this app: https://github.com/replicate/qwen-image-lora-trainer and https://huggingface.co/Qwen/Qwen-Image-Edit-2511.
+- 30-second sequence remains a still storyboard; animated five-shot deliverable is not complete. Repair phase finished, but errors remain in SH010 character accessories. Do not promote it as faithful episode artwork.

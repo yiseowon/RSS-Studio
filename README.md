@@ -1,44 +1,233 @@
 # RSS Studio
 
-macOS/Apple Silicon용 고품질 2D 애니메이션 제작 환경의 첫 실행 골격이다. 프로젝트 데이터와 Shot Engine은 UI 및 특정 생성 모델에서 분리되어 있다.
+RSS Studio는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메이션 제작 도구**입니다. 한 문장으로 영상을 뽑는 생성기가 아니라, 사용자가 샷·레이어·키프레임·노출표·레퍼런스·Take를 직접 관리하는 전문 제작 환경을 목표로 합니다.
 
-## 실행
+현재 저장소는 동작하는 MVP입니다. 프로젝트 편집, 이미지 기반 샷 구성, MLX 이미지 편집, 이미지 투 비디오 생성, Metal 합성, Take 비교와 시퀀스 출력까지 하나의 macOS 앱에서 연결합니다. 다만 생성 모델의 작화 일관성과 복수 인물 연기는 아직 상업 애니메이션 완성도에 도달하지 않았습니다.
+
+## 설계 기준
+
+- 기준 장비: MacBook Pro, Apple Silicon, 48GB unified memory
+- 프로젝트 규격: 1920×1080, 24fps
+- 샷 길이: 2~10초
+- 프리뷰: 빠른 반복과 동작 확인 우선
+- 최종 렌더: 속도보다 품질 우선
+- 저장 방식: 이미지·영상 자산을 포함하는 이동 가능한 `.rssproject` 패키지
+- 실행 원칙: 가능한 처리는 로컬에서 수행하고 MLX, Metal, Core ML을 사용
+
+## 현재 구현된 기능
+
+### 프로젝트와 설정집
+
+- 최근 프로젝트 시작 화면과 새 프로젝트 생성
+- Character Bible: 설명, 외형 항목, 정체성 규칙, 승인된 레퍼런스
+- Location Bible: 장소 설명과 레퍼런스
+- Style Bible: 선화, 채색, 음영, 배경, 조명, 카메라, 움직임, 금지 요소로 분리된 스타일 정의
+- 작화 레퍼런스 분석과 프롬프트용 스타일 정보 생성
+- 프로젝트 단위 렌더러 바인딩
+
+### 샷 편집
+
+- 샷 추가·복제·삭제와 2~10초 길이 설정
+- Character, Background, Prop, Effect 레이어
+- 이미지·오디오 가져오기
+- 위치, 크기, 회전, 불투명도 키프레임과 hold/linear/ease 보간
+- Camera, World Time, Layer 트랙
+- X-Sheet/Exposure 편집
+- foreground/background 점과 add/erase 브러시를 이용한 마스크 입력
+- SAM 2.1 MLX 캐릭터 분리
+- Depth Anything V2 Core ML 깊이맵 생성과 오버레이
+- 접촉 제약, 연기 비트, 대사 큐, 간단한 립싱크 데이터
+
+### 생성과 렌더
+
+- Qwen Image Edit 2511 4-bit MLX 이미지 편집
+- 세로 레퍼런스를 16:9 샷 캔버스에 준비하고 생성 결과 크기를 검증
+- LTX 2.5 MLX 첫 프레임 기반 영상 생성
+- Core Image/Metal 레이어 합성 및 HEVC `.mov` 출력
+- 프리뷰와 최종 렌더 분리
+- 진행 상태, 현재 작업, 예상 잔여 시간 표시
+- Take 생성·승인·거절·승격·재시도·삭제·A/B 비교
+- 승인 Take를 이어 붙인 시퀀스 출력과 SRT 자막 출력
+- 렌더 전 제작 검사와 결과 영상 품질 검사
+
+### 일관성 제어
+
+레이어마다 다음 `LockPolicy`를 지정할 수 있습니다.
+
+| 정책 | 의미 |
+| --- | --- |
+| `HARD_PIXEL` | 해당 픽셀을 그대로 보존 |
+| `LAYER` | 레이어 경계와 내용을 강하게 보존 |
+| `STRUCTURE` | 포즈·형태·공간 구조를 보존 |
+| `IDENTITY` | 캐릭터의 얼굴·의상·고유 특징을 보존 |
+| `STYLE` | 선화·채색·음영 등 작화 특성을 보존 |
+| `FREE` | 생성 모델이 자유롭게 변경 가능 |
+
+렌더 전 `RenderPlanCompiler`가 이 정책을 백엔드가 이해하는 실행 지시로 변환합니다. 선택한 백엔드가 요청한 잠금을 보장할 수 없으면 조용히 무시하지 않고 렌더를 거부합니다.
+
+## 화면 구성과 기본 사용 순서
+
+상단 작업 공간은 `PROJECT → BOARD → SHOT → EDIT → REVIEW → DELIVER` 순서로 사용합니다.
+
+1. **PROJECT**에서 Character/Location/Style Bible을 만들고 레퍼런스를 추가합니다.
+2. **BOARD**에서 샷을 추가하고 순서를 잡습니다.
+3. **SHOT**에서 이미지와 오디오를 가져오고 레이어 종류와 LockPolicy를 정합니다.
+4. **EDIT**에서 Direction에 인물, 행동, 속도, 감정을 구체적으로 적습니다. Motion Beat와 카메라 키프레임, Exposure를 필요한 프레임에 추가합니다.
+5. **REVIEW**에서 `Create Preview`로 동작을 확인합니다. 결과가 괜찮으면 Take를 승인하거나 승격하고 `Create Final`을 실행합니다.
+6. **DELIVER**에서 샷별 승격 Take를 검사한 뒤 전체 시퀀스와 자막을 출력합니다.
+
+프로젝트는 macOS 문서 방식으로 저장됩니다. `⌘S`를 누르고 `.rssproject` 위치를 지정하면 이후 변경 사항이 같은 패키지에 저장됩니다. 생성된 Take도 패키지의 `Takes/`에 함께 들어갑니다.
+
+더 자세한 조작 순서는 [실전 사용설명서](docs/RSS-Studio-%EC%8B%A4%EC%A0%84-%EC%82%AC%EC%9A%A9%EC%84%A4%EB%AA%85%EC%84%9C.md)를 참고하세요.
+
+## 요구 사항
+
+- macOS 15 이상
+- Apple Silicon Mac
+- Xcode 16 이상과 Swift 6.2 toolchain
+- 영상 생성 사용 시 충분한 여유 저장 공간
+- LTX 사용 시 Homebrew `ffmpeg`
+
+모든 모델은 저장소에 포함하지 않습니다. 모델 캐시와 개발용 런타임을 합치면 수십 GB가 필요할 수 있습니다.
+
+## 빌드와 실행
 
 ```sh
+git clone https://github.com/yiseowon/RSS-Studio.git
+cd RSSStudio
+swift test
 swift run RSSStudio
 ```
 
-## 현재 포함된 기반
+Xcode에서는 `Package.swift`를 열고 `RSSStudio` executable scheme을 실행해도 됩니다.
 
-- 1080p/24fps 프로젝트와 2~10초 shot 제약
-- Character, Location, 분해형 Style Bible
-- Layer, Track, Keyframe, X-Sheet/Exposure, Take
-- 6단계 LockPolicy
-- renderer protocol, registry/router, async Shot Engine
-- 원자적 JSON 프로젝트 저장과 schema version 검사
-- ML backend 연동 전 end-to-end 경로를 검증하는 manifest renderer
-- 이동 가능한 `.rssproject` 패키지(`project.json + Assets/`) 열기/저장
-- 이미지 자산 가져오기와 프로젝트 내 포함
-- Preview/Final 렌더와 Take 상태·결과 기록
-- LockPolicy를 backend 실행 지시로 변환하는 Render Plan compiler
-- Metal/Core Image 레이어 합성과 1080p HEVC `.mov` 출력
-- 독립 Camera/World Time/Layer 트랙과 시간 구간 상호작용 constraint
-- playhead와 2콤마 exposure 편집, 프레임별 X-Sheet 합성
-- 승인 상태가 있는 Character/Location reference와 8분할 Style Bible
-- semantic layer/depth/rig/mesh 및 프로젝트별 model binding
-- Character/Location/Style Bible 편집 화면
-- JSON manifest 기반 외부 renderer 프로세스 계약과 프로젝트별 renderer 선택
-- Layer Track의 hold/linear/ease 보간과 위치·회전·크기·opacity 애니메이션
-- playhead 기반 레이어 transform keyframe 편집기
-- 캔버스 foreground/background 점 프롬프트와 SAM 2.1 MLX RGBA 분리
-- Add/Erase mask brush, 원본+mask 합성, generated layer 승인·거절
-- Qwen Image Edit 2511 4-bit MLX 레이어 편집과 마스크 제한 편집
-- LTX 2.5 MLX 첫 프레임 image-to-video Shot 렌더링
+모델 없이도 프로젝트 편집, 저장, 데이터 모델 테스트와 deterministic Metal compositor를 사용할 수 있습니다. 생성 관련 버튼은 해당 런타임이 준비된 경우에만 활성화됩니다.
 
-## SAM 2.1 개발 환경
+## 로컬 모델 설정
 
-현재 adapter는 프로젝트의 `.venv`, `Backends/SAM21MLX/worker.py`, `work/vendor/sam2.1_mlx`를 사용한다. Small checkpoint는 `work/vendor/sam2.1_mlx/weights/sam2.1_hiera_small.safetensors`에 둔다. 캔버스에서 레이어를 선택하고 점을 추가한 뒤 **Segment with SAM**을 실행하면 원본을 유지한 채 새 cutout layer가 생성된다.
+### SAM 2.1 MLX
 
-Qwen 편집은 MLX-Gen의 `AbstractFramework/qwen-image-edit-2511-4bit`를 사용한다. 선택 레이어에 편집 지시를 입력하면 결과가 승인 전 새 레이어로 들어오며, mask가 있으면 생성 레이어에도 그대로 적용되어 바깥 영역을 보존한다.
+저장소의 설치 스크립트가 기본적으로 `~/Library/Application Support/RSS Studio/Backends/SAM21MLX` 아래에 Python 환경, 소스와 Small checkpoint를 준비합니다.
 
-LTX 영상 렌더는 `work/ltx-venv`와 `work/models/ltx-2.5-q4`를 개발 환경에서 찾는다. Shot에 motion prompt를 쓰고 LTX 2.5 MLX renderer를 선택하면 첫 번째 visible image layer를 24fps 영상으로 만들고 정확한 Shot 길이로 잘라 Take에 저장한다.
+```sh
+./Backends/SAM21MLX/setup.sh
+```
+
+다른 위치를 사용할 때는 다음 환경 변수를 설정할 수 있습니다.
+
+```sh
+export RSS_SAM21_PYTHON=/path/to/python
+export RSS_SAM21_WORKER=/path/to/worker.py
+export RSS_SAM21_SOURCE=/path/to/sam2.1_mlx/src
+export RSS_SAM21_WEIGHTS=/path/to/sam2.1_hiera_small.safetensors
+```
+
+### Depth Anything V2 Core ML
+
+기본 설치 위치는 다음과 같습니다.
+
+```text
+~/Library/Application Support/RSS Studio/Backends/DepthAnythingV2/DepthAnythingV2SmallF16.mlpackage
+```
+
+다른 모델 패키지는 `RSS_DEPTH_ANYTHING_MODEL`로 지정합니다.
+
+### Qwen Image Edit 2511 MLX
+
+앱은 기본적으로 `~/.local/bin/mlxgen`과 Hugging Face 기본 캐시에서 `AbstractFramework/qwen-image-edit-2511-4bit`를 찾습니다. 개발 저장소 안의 `.venv/bin/mlxgen`도 인식합니다.
+
+```sh
+export RSS_QWEN_EDIT_EXECUTABLE=/path/to/mlxgen
+export HF_HOME=/path/to/huggingface-cache
+```
+
+### LTX 2.5 MLX
+
+배포 환경의 기본 위치는 다음과 같습니다.
+
+```text
+~/Library/Application Support/RSS Studio/Backends/LTX25MLX/.venv/bin/ltx-2-mlx
+~/Library/Application Support/RSS Studio/Backends/LTX25MLX/model
+```
+
+개발 환경에서는 `work/ltx-venv`와 `work/models/ltx-2.5-q4`도 인식합니다. 필요한 경로를 직접 지정할 수 있습니다.
+
+```sh
+export RSS_LTX_EXECUTABLE=/path/to/ltx-2-mlx
+export RSS_LTX_MODEL=/path/to/ltx-2.5-q4
+export RSS_FFMPEG=/opt/homebrew/bin/ffmpeg
+export RSS_LTX_GEMMA_CACHE=/path/to/models--mlx-community--gemma-3-12b-it-4bit
+```
+
+## 데이터와 렌더러 구조
+
+`RSSCore`는 SwiftUI 화면이나 특정 모델에 의존하지 않습니다.
+
+```text
+RSSProject
+├── Character / Location / Style Bible
+├── Shot
+│   ├── Layer + LockPolicy
+│   ├── Track + Keyframe
+│   ├── X-Sheet / Exposure
+│   ├── Performance Beat / Contact Constraint
+│   └── Take / RenderPlan
+└── Renderer Binding
+
+ShotEngine
+├── RenderRouter
+├── MetalCompositorRenderer
+├── LTXVideoRenderer
+└── ExternalProcessRenderer
+```
+
+외부 렌더러는 JSON manifest와 `.rssproject` 요청 패키지를 사용하는 프로세스 플러그인으로 연결할 수 있습니다. 이 구조 덕분에 향후 SCAIL, Wan, AniSora, VACE, ToonComposer 계열을 UI를 다시 만들지 않고 추가할 수 있습니다.
+
+## 테스트
+
+일반 테스트는 모델 다운로드 없이 실행됩니다.
+
+```sh
+swift test
+```
+
+실제 모델을 사용하는 무거운 생성 검사는 환경 변수로 명시적으로 켭니다.
+
+```sh
+RSS_LIVE_HITORI=1 swift test --filter HitoriLiveGenerationTests
+RSS_ONE_NOTE=1 swift test --filter OneNoteProductionTests
+```
+
+이 검사는 로컬 모델, 충분한 저장 공간과 긴 실행 시간이 필요하며 결과물을 `work/` 아래에 만듭니다.
+
+## 저장소에 포함하지 않는 항목
+
+- ML 모델과 Hugging Face 캐시
+- Python virtual environment
+- `.rssproject` 작업 파일과 생성 영상
+- Xcode/Swift 빌드 산출물
+- 테스트에 사용한 제3자 캐릭터 이미지와 임시 미디어
+
+각 레퍼런스와 학습 데이터의 사용 권리는 사용자가 직접 확인해야 합니다.
+
+## 현재 한계
+
+- LTX 기반 영상의 얼굴, 손, 선화와 다인물 정체성은 샷에 따라 흔들릴 수 있습니다.
+- Style Bible과 레퍼런스 조건은 생성 프롬프트와 입력을 강화하지만, 현재 앱 안에서 별도 LoRA를 학습하지는 않습니다.
+- `HARD_PIXEL`, 복잡한 animated layer, contact constraint를 영상 생성 백엔드가 보장하지 못하는 경우 해당 요청은 거부됩니다.
+- 최종 1080p 출력이 가능해도 생성 모델의 내부 해상도와 정보량 자체가 1080p 품질을 보장하지는 않습니다.
+- 모델 자동 설치, 서명·공증된 배포 앱과 복구 가능한 다운로드 관리자는 아직 포함되지 않았습니다.
+
+## 주요 디렉터리
+
+```text
+Sources/RSSCore/       데이터 모델, 저장, 렌더 계획, 로컬 백엔드
+Sources/RSSStudio/     SwiftUI macOS 앱과 작업 공간 UI
+Tests/RSSCoreTests/    단위·회귀·선택형 실제 모델 테스트
+Backends/SAM21MLX/     SAM worker와 설치 스크립트
+docs/                  사용설명서, 설계 및 점검 기록
+```
+
+## 개발 상태
+
+이 프로젝트는 아직 배포판이 아닌 개발 중 MVP입니다. 프로젝트 포맷에는 schema version 검증이 있지만, 중요한 작업 파일은 별도로 백업하는 것을 권장합니다. 라이선스는 아직 지정하지 않았습니다.

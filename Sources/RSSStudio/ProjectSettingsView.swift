@@ -8,7 +8,7 @@ struct ProjectSettingsView: View {
     private var canChangeFrameRate: Bool {
         project.shots.allSatisfy {
             $0.tracks.isEmpty && $0.xSheet.exposures.isEmpty && $0.constraints.isEmpty
-                && $0.audioClips.isEmpty && $0.dialogueCues.isEmpty && $0.takes.isEmpty
+                && $0.audioClips.isEmpty && $0.dialogueCues.isEmpty && $0.takes.isEmpty && $0.performanceBeats.isEmpty
         }
     }
 

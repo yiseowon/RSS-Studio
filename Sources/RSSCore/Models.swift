@@ -229,6 +229,11 @@ public struct ImageEditRecipe: Codable, Hashable, Sendable {
     public var guidance: Double
     public var seed: Int
     public var reference: AssetReference?
+    public var source: AssetReference?
+    public var styleReference: AssetReference?
+    public var composedPrompt: String?
+    public var width: Int?
+    public var height: Int?
 
     public init(processorID: String, model: String, prompt: String, steps: Int, guidance: Double, seed: Int, reference: AssetReference? = nil) {
         self.processorID = processorID
@@ -748,6 +753,10 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             constraints[index].endFrame = min(constraints[index].endFrame, newFrameCount - 1)
         }
         audioClips.removeAll { $0.startFrame >= newFrameCount }
+        let survivingAudio = Set(audioClips.map(\.id))
+        for index in dialogueCues.indices {
+            if let id = dialogueCues[index].audioClipID, !survivingAudio.contains(id) { dialogueCues[index].audioClipID = nil }
+        }
         for index in audioClips.indices {
             audioClips[index].frameCount = min(audioClips[index].frameCount, newFrameCount - audioClips[index].startFrame)
         }
@@ -758,6 +767,19 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             dialogueCues[index].visemes.removeAll { $0.frame > endFrame }
         }
         performanceBeats.removeAll { $0.frame >= newFrameCount }
+    }
+
+    public mutating func removeAudioClip(_ id: UUID) {
+        audioClips.removeAll { $0.id == id }
+        for index in dialogueCues.indices where dialogueCues[index].audioClipID == id {
+            dialogueCues[index].audioClipID = nil
+        }
+    }
+
+    public mutating func moveAudioClip(_ id: UUID, to frame: Int) {
+        guard let index = audioClips.firstIndex(where: { $0.id == id }) else { return }
+        audioClips[index].startFrame = min(max(frame, 0), frameCount - 1)
+        audioClips[index].frameCount = min(audioClips[index].frameCount, frameCount - audioClips[index].startFrame)
     }
 
     public func keyframeFrames(for layerID: UUID?) -> [Int] {
@@ -797,6 +819,7 @@ public struct RSSProject: Codable, Hashable, Sendable, Identifiable {
 }
 
 public enum ProjectValidationError: LocalizedError, Equatable {
+    case invalidData(String)
     case invalidShotDuration(shot: String, seconds: Double)
     case missingLayerReference(track: String)
     case exposureOutsideShot(shot: String)
@@ -808,6 +831,7 @@ public enum ProjectValidationError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
+        case .invalidData(let message): message
         case .invalidShotDuration(let shot, let seconds):
             "\(shot) is \(seconds.formatted()) seconds; shots must be 2–10 seconds."
         case .missingLayerReference(let track):
@@ -830,7 +854,24 @@ public enum ProjectValidationError: LocalizedError, Equatable {
 
 public extension RSSProject {
     func validate() throws {
+        guard (1...16384).contains(canvas.width), (1...16384).contains(canvas.height),
+              (1...240000).contains(frameRate.numerator), (1...10000).contains(frameRate.denominator),
+              frameRate.value >= 1, frameRate.value <= 240 else {
+            throw ProjectValidationError.invalidData("Invalid canvas or frame rate.")
+        }
+        func unique(_ ids: [UUID]) throws {
+            guard Set(ids).count == ids.count else { throw ProjectValidationError.invalidData("Duplicate object identifiers in project.") }
+        }
+        try unique(shots.map(\.id)); try unique(characters.map(\.id)); try unique(locations.map(\.id))
         for shot in shots {
+            try unique(shot.layers.map(\.id)); try unique(shot.tracks.map(\.id)); try unique(shot.takes.map(\.id))
+            try unique(shot.audioClips.map(\.id)); try unique(shot.dialogueCues.map(\.id))
+            guard shot.layers.allSatisfy({ $0.opacity.isFinite && (0...1).contains($0.opacity) }),
+                  shot.tracks.allSatisfy({ track in
+                      Set(track.keyframes.map(\.frame)).count == track.keyframes.count && track.keyframes.allSatisfy { $0.frame >= 0 && $0.frame < shot.frameCount && $0.values.values.allSatisfy(\.isFinite) }
+                  }), shot.performanceBeats.allSatisfy({ $0.frame >= 0 && $0.frame < shot.frameCount }) else {
+                throw ProjectValidationError.invalidData("Invalid layer, keyframe, or performance timing in \(shot.name).")
+            }
             let seconds = Double(shot.frameCount) / frameRate.value
             guard (2...10).contains(seconds) else {
                 throw ProjectValidationError.invalidShotDuration(shot: shot.name, seconds: seconds)
@@ -839,7 +880,7 @@ public extension RSSProject {
             guard shot.takes.filter(\.isPromoted).count <= 1 else {
                 throw ProjectValidationError.multiplePromotedTakes(shot: shot.name)
             }
-            guard shot.audioClips.allSatisfy({ $0.startFrame >= 0 && $0.frameCount > 0 && $0.startFrame + $0.frameCount <= shot.frameCount }) else {
+            guard shot.audioClips.allSatisfy({ $0.startFrame >= 0 && $0.startFrame <= shot.frameCount && $0.frameCount > 0 && $0.frameCount <= shot.frameCount - $0.startFrame }) else {
                 throw ProjectValidationError.invalidAudioClip(shot: shot.name)
             }
             let audioIDs = Set(shot.audioClips.map(\.id))
@@ -861,7 +902,7 @@ public extension RSSProject {
                 throw ProjectValidationError.missingLayerReference(track: track.name)
             }
             guard shot.xSheet.exposures.allSatisfy({
-                layerIDs.contains($0.layerID) && $0.startFrame + $0.frameCount <= shot.frameCount
+                layerIDs.contains($0.layerID) && $0.startFrame >= 0 && $0.frameCount > 0 && $0.startFrame <= shot.frameCount && $0.frameCount <= shot.frameCount - $0.startFrame
             }) else {
                 throw ProjectValidationError.exposureOutsideShot(shot: shot.name)
             }

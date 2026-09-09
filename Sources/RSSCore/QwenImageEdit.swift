@@ -69,10 +69,18 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
 
     public func edit(_ request: ImageEditRequest) async throws -> ImageEditResult {
         guard !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ImageEditError.emptyPrompt }
-        return try await Task.detached(priority: .utility) { try run(request) }.value
+        return try await cancellableWorker { try run(request) }
     }
 
     private func run(_ request: ImageEditRequest) throws -> ImageEditResult {
+        if request.maskData != nil {
+            guard request.referenceData.isEmpty,
+                  let decoded = CGImageSourceCreateWithData(request.sourceData as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(decoded, 0, nil),
+                  image.width == request.width, image.height == request.height else {
+                throw ImageEditError.processFailed(0, "Masked edits require the original image dimensions and no additional reference images. Compose the scene without a mask first.")
+            }
+        }
         request.progress?(.init(0.03, "Preparing source and references"))
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else { throw ImageEditError.executableNotFound(executableURL.path) }
         try FileManager.default.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
@@ -89,20 +97,18 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
             try data.write(to: reference, options: .atomic)
             arguments += ["--image", reference.path]
         }
+        arguments += ["--canvas-policy", "exact-resize"]
         if request.maskData != nil { arguments += ["--mask-path", mask.path] }
         request.progress?(.init(0.12, "Generating image with Qwen"))
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = executableURL
-        process.standardError = errors
-        process.arguments = arguments
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ImageEditError.processFailed(process.terminationStatus, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-        }
+        let (status, message) = try ProcessExecution.run(executableURL, arguments: arguments)
+        guard status == 0 else { throw ImageEditError.processFailed(status, message) }
         request.progress?(.init(0.94, "Loading generated image"))
-        guard let data = try? Data(contentsOf: output) else { throw ImageEditError.missingResult }
+        guard let data = try? Data(contentsOf: output),
+              let decoded = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(decoded, 0, nil) else { throw ImageEditError.missingResult }
+        guard image.width == request.width, image.height == request.height else {
+            throw ImageEditError.processFailed(0, "Generated image is \(image.width)×\(image.height); expected \(request.width)×\(request.height). The backend did not honor the Shot canvas.")
+        }
         return ImageEditResult(processorID: id, imageData: data)
     }
 
