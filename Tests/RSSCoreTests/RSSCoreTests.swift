@@ -551,6 +551,7 @@ import Testing
 
     let runtime = QwenImageEditRuntime(executableURL: executable, cacheURL: root.appending(path: "cache"))
     #expect(runtime.isReady)
+    #expect(!QwenImageEditRuntime(executableURL: executable, cacheURL: root.appending(path: "cache"), model: QwenImageEditRuntime.highFidelityModel).isModelReady)
     let blobs = root.appending(path: "cache/models--AbstractFramework--qwen-image-edit-2511-4bit/blobs")
     try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
     try Data().write(to: blobs.appending(path: "weights.incomplete"))
@@ -588,21 +589,24 @@ import Testing
     input=""
     output=""
     count=0
+    has_negative=0
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --image) count=$((count + 1)); [ -z "$input" ] && input="$2"; shift 2 ;;
         --output) output="$2"; shift 2 ;;
+        --negative) has_negative=1; shift 2 ;;
         *) shift ;;
       esac
     done
     [ "$count" -eq 2 ] || exit 9
+    [ "$has_negative" -eq 1 ] || exit 10
     cp "$input" "$output"
     """
     try Data(script.utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     defer { try? FileManager.default.removeItem(at: root) }
     let source = CIContext().pngRepresentation(of: CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64)), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())!
-    let request = ImageEditRequest(sourceData: source, referenceData: [Data("reference".utf8)], prompt: "change expression", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
+    let request = ImageEditRequest(sourceData: source, referenceData: [Data("reference".utf8)], prompt: "change expression", negativePrompt: "generic rendering", width: 64, height: 64, outputDirectory: root.appending(path: "job"))
 
     let result = try await QwenImageEditMLXProcessor(executableURL: executable).edit(request)
     #expect(NSBitmapImageRep(data: result.imageData)?.pixelsWide == 64)

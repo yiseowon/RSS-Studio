@@ -40,7 +40,7 @@ RSS Studio는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메이�
 
 ### 생성과 렌더
 
-- Qwen Image Edit 2511 4-bit MLX 이미지 편집
+- Qwen Image Edit 2511 MLX 이미지 편집: 빠른 4-bit와 Final용 8-bit 경로
 - 세로 레퍼런스를 16:9 샷 캔버스에 준비하고 생성 결과 크기를 검증
 - LTX 2.5 MLX 첫 프레임 기반 영상 생성
 - Core Image/Metal 레이어 합성 및 HEVC `.mov` 출력
@@ -134,7 +134,14 @@ export RSS_SAM21_WEIGHTS=/path/to/sam2.1_hiera_small.safetensors
 
 ### Qwen Image Edit 2511 MLX
 
-앱은 기본적으로 `~/.local/bin/mlxgen`과 Hugging Face 기본 캐시에서 `AbstractFramework/qwen-image-edit-2511-4bit`를 찾습니다. 개발 저장소 안의 `.venv/bin/mlxgen`도 인식합니다.
+앱은 기본적으로 `~/.local/bin/mlxgen`과 Hugging Face 기본 캐시를 사용합니다. Draft와 Balanced는 `AbstractFramework/qwen-image-edit-2511-4bit`, Final은 더 많은 메모리를 사용하는 `AbstractFramework/qwen-image-edit-2511-8bit`를 선택합니다. 개발 저장소 안의 `.venv/bin/mlxgen`도 인식합니다.
+
+```sh
+mlxgen download --model AbstractFramework/qwen-image-edit-2511-4bit
+mlxgen download --model AbstractFramework/qwen-image-edit-2511-8bit
+```
+
+8-bit 모델이 없으면 Final 선택 상태를 앱에서 명확히 표시하고 생성을 비활성화합니다. 4-bit로 조용히 대체하지 않습니다.
 
 ```sh
 export RSS_QWEN_EDIT_EXECUTABLE=/path/to/mlxgen

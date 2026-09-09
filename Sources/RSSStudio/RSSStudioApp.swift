@@ -34,6 +34,7 @@ private struct BackendSettingsView: View {
     private let runtime = SAM21Runtime.resolve(developmentRoot: developmentRoot)
     private let depthRuntime = DepthAnythingRuntime.resolve(developmentRoot: developmentRoot)
     private let qwenRuntime = QwenImageEditRuntime.resolve(developmentRoot: developmentRoot)
+    private let qwenHighFidelityRuntime = QwenImageEditRuntime.resolve(model: QwenImageEditRuntime.highFidelityModel, developmentRoot: developmentRoot)
     private let ltxRuntime = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
 
     var body: some View {
@@ -56,11 +57,14 @@ private struct BackendSettingsView: View {
             LabeledContent("Model", value: depthRuntime.modelURL.path)
                 .textSelection(.enabled)
             Divider()
-            LabeledContent("Qwen Image Edit 2511 MLX") {
+            LabeledContent("Qwen Image Edit · 4-bit") {
                 Label(qwenRuntime.isReady ? "Ready" : qwenRuntime.isRuntimeReady ? "Downloading model" : "Setup required", systemImage: qwenRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(qwenRuntime.isReady ? .green : .orange)
             }
-            LabeledContent("Variant", value: "4-bit · local · low-memory")
+            LabeledContent("Qwen Image Edit · 8-bit Final") {
+                Label(qwenHighFidelityRuntime.isReady ? "Ready" : qwenHighFidelityRuntime.isRuntimeReady ? "Model required" : "Setup required", systemImage: qwenHighFidelityRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .foregroundStyle(qwenHighFidelityRuntime.isReady ? .green : .orange)
+            }
             Divider()
             LabeledContent("LTX 2.5 MLX") {
                 Label(ltxRuntime.isReady ? "Ready" : "Downloading model", systemImage: ltxRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
@@ -806,6 +810,7 @@ private struct LayerInspector: View {
     @State private var editSteps = 12
     @State private var editSeed = 0
     @State private var editReferencePath: String?
+    @State private var editStyleReferencePath: String?
     @State private var inspectorTab = InspectorTab.layers
     @State private var retakeStartFrame = 0
     @State private var retakeEndFrame = 47
@@ -925,7 +930,7 @@ private struct LayerInspector: View {
                 }
                 if let recipe = shot.layers.first(where: { $0.id == selectedLayerID })?.imageEditRecipe {
                     HStack {
-                        Label("Qwen · \(recipe.steps) steps · seed \(recipe.seed)", systemImage: "clock.arrow.circlepath")
+                        Label("Qwen \(recipe.model.contains("8bit") ? "8-bit" : "4-bit") · \(recipe.steps) steps · seed \(recipe.seed)", systemImage: "clock.arrow.circlepath")
                             .font(.caption).foregroundStyle(.secondary)
                         Button("Load Recipe") { loadRecipe(recipe) }
                     }
@@ -940,9 +945,9 @@ private struct LayerInspector: View {
                         GridRow {
                             Text("Quality").foregroundStyle(.secondary)
                             Picker("Quality", selection: $editSteps) {
-                                Text("Draft").tag(4)
-                                Text("Balanced").tag(12)
-                                Text("Final").tag(20)
+                                Text("Draft · 4-bit").tag(4)
+                                Text("Balanced · 4-bit").tag(12)
+                                Text("Final · 8-bit").tag(30)
                             }.labelsHidden()
                         }
                         GridRow {
@@ -955,14 +960,28 @@ private struct LayerInspector: View {
                             }.labelsHidden()
                         }
                         GridRow {
+                            Text("Drawing Look").foregroundStyle(.secondary)
+                            Picker("Drawing Look", selection: $editStyleReferencePath) {
+                                Text("Automatic · Best Frame").tag(String?.none)
+                                ForEach(approvedStyleReferences, id: \.path) { reference in
+                                    Text(reference.label).tag(Optional(reference.path))
+                                }
+                            }.labelsHidden()
+                        }
+                        GridRow {
                             Text("Seed").foregroundStyle(.secondary)
                             TextField("Seed", value: $editSeed, format: .number)
                                 .textFieldStyle(.roundedBorder)
                         }
                     }
+                    if editSteps >= 30 {
+                        Label(highFidelityQwenReady ? "High-fidelity 8-bit model ready" : "8-bit model is not installed", systemImage: highFidelityQwenReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(highFidelityQwenReady ? .green : .orange)
+                    }
                     Button("Generate Variation", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
+                        .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil || (editSteps >= 30 && !highFidelityQwenReady))
                     if isAIEditing { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 8)
@@ -1035,7 +1054,7 @@ DisclosureGroup("Engine / Advanced") {
                             readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
                             readinessRow("Video renderer", ready: hasVideoRenderer, detail: hasVideoRenderer ? "LTX 2.5 ready" : "LTX 2.5 is unavailable")
                             readinessRow("Identity lock", ready: hasIdentityReference, detail: hasIdentityReference ? "Approved reference linked" : "Recommended before Final")
-                            readinessRow("Style lock", ready: approvedStyleReference != nil, detail: approvedStyleReference != nil ? "Approved look linked" : "Default TV-anime look")
+                            readinessRow("Style lock", ready: resolvedStyleReference != nil, detail: resolvedStyleReference != nil ? "Approved look linked" : "Add an approved production frame")
                         }
                         .padding(9)
                         .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
@@ -1156,42 +1175,50 @@ DisclosureGroup("Engine / Advanced") {
         let mask: Data? = nil
         let dimensions = editDimensions()
         var referenceData: [Data] = []
-        var referenceInstructions: [String] = []
+        var identityImageNumber: Int?
+        var styleImageNumber: Int?
         if let identity = editReferencePath.flatMap({ assets[URL(filePath: $0).lastPathComponent] }) {
             referenceData.append(identity)
-            referenceInstructions.append("Use image \(referenceData.count + 1) as the exact character identity reference.")
+            identityImageNumber = referenceData.count + 1
         }
-        if let styleReference = approvedStyleReference,
+        if let styleReference = resolvedStyleReference,
            let data = assets[URL(filePath: styleReference.relativePath).lastPathComponent] {
             referenceData.append(data)
-            referenceInstructions.append("Use image \(referenceData.count + 1) only as the drawing, line, color, and cel-shading style reference; do not copy its character or composition.")
+            styleImageNumber = referenceData.count + 1
         }
-        let composition = "Create a complete \(canvas.width):\(canvas.height) canvas composition that fills the entire frame. Extend or generate the scene naturally to every edge. Do not add black bars, borders, a portrait panel, or empty margins."
-        let productionStyle = "Preserve the supplied drawing's specific line weight variation, facial construction, silhouette, palette, shadow shapes and level of detail. If a drawing-style reference is supplied, match that reference rather than a generic anime look. Render newly exposed areas consistently with that drawing. Do not beautify or redesign the character, add glossy highlights, airbrushed gradients, bloom, plastic skin, or extra decorative detail."
-        let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "; ")
-        let projectStyle = styleNotes.isEmpty ? "" : "Project style requirements: \(styleNotes)."
-        let analyzedStyle = style.profile?.promptFragment ?? ""
-        let prompt = "\(referenceInstructions.joined(separator: " ")) \(composition) \(productionStyle) \(projectStyle) \(analyzedStyle) \(editPrompt)"
+        let selectedCharacter = editReferencePath.flatMap { path in
+            characters.first { character in character.approvedReferences.contains { $0.relativePath == path } }
+        }
+        let prompt = ImageEditPromptCompiler().compile(
+            direction: editPrompt,
+            canvas: canvas,
+            layerKind: originalLayer.kind,
+            character: selectedCharacter,
+            style: style,
+            references: .init(identityImageNumber: identityImageNumber, styleImageNumber: styleImageNumber)
+        )
         let taskStart = Date.now
         let recipePrompt = editPrompt
         let recipeSteps = editSteps
         let recipeSeed = editSeed
+        let modelID = editSteps >= 30 ? QwenImageEditRuntime.highFidelityModel : QwenImageEditRuntime.model
+        let runtime = QwenImageEditRuntime.resolve(model: modelID, developmentRoot: developmentRoot)
         let recipeReference = editReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
-        let recipeStyleReference = approvedStyleReference
-        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { progress in
+        let recipeStyleReference = resolvedStyleReference
+        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, negativePrompt: ImageEditPromptCompiler.negativePrompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { progress in
             Task { @MainActor in
-                taskProgress = StudioTaskProgress(title: "Generating shot image", detail: progress.stage, startedAt: taskStart, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900, fraction: progress.fraction)
+                taskProgress = StudioTaskProgress(title: "Generating shot image", detail: progress.stage, startedAt: taskStart, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 1_300, fraction: progress.fraction)
             }
         }
         isAIEditing = true
-        taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 900)
+        taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 1_300)
         operationTask = Task {
             do {
-                let result = try await QwenImageEditRuntime.resolve(developmentRoot: developmentRoot).processor().edit(request)
+                let result = try await runtime.processor().edit(request)
                 let name = "\(UUID().uuidString)-qwen-edit.png"
                 assets[name] = result.imageData
                 let edited = AssetReference(name: "\(source.name) AI Edit", relativePath: "Assets/\(name)")
-                var recipe = ImageEditRecipe(processorID: result.processorID, model: QwenImageEditRuntime.model, prompt: recipePrompt, steps: recipeSteps, guidance: 4, seed: recipeSeed, reference: recipeReference)
+                var recipe = ImageEditRecipe(processorID: result.processorID, model: modelID, prompt: recipePrompt, steps: recipeSteps, guidance: 4, seed: recipeSeed, reference: recipeReference)
                 recipe.source = source
                 recipe.styleReference = recipeStyleReference
                 recipe.composedPrompt = request.prompt
@@ -1222,15 +1249,31 @@ DisclosureGroup("Engine / Advanced") {
         }
     }
 
-    private var approvedStyleReference: AssetReference? {
-        style.dimensions.lazy
-            .flatMap(\.references)
-            .first { $0.approval == .approved }?
-            .asset
+    private var approvedStyleReferences: [(path: String, label: String, asset: AssetReference)] {
+        style.approvedProductionReferences.map { ($0.relativePath, $0.name, $0) }
+    }
+
+    private var resolvedStyleReference: AssetReference? {
+        if let path = editStyleReferencePath,
+           let selected = approvedStyleReferences.first(where: { $0.path == path })?.asset { return selected }
+        let targetRatio = Double(canvas.width) / Double(canvas.height)
+        return approvedStyleReferences.min { lhs, rhs in
+            styleAspectDistance(lhs.asset, targetRatio: targetRatio) < styleAspectDistance(rhs.asset, targetRatio: targetRatio)
+        }?.asset
+    }
+
+    private func styleAspectDistance(_ asset: AssetReference, targetRatio: Double) -> Double {
+        guard let data = assets[URL(filePath: asset.relativePath).lastPathComponent],
+              let image = NSBitmapImageRep(data: data), image.pixelsHigh > 0 else { return .greatestFiniteMagnitude }
+        return abs(log((Double(image.pixelsWide) / Double(image.pixelsHigh)) / targetRatio))
     }
 
     private var hasVisibleSource: Bool {
         shot.layers.contains { $0.isVisible && $0.source != nil }
+    }
+
+    private var highFidelityQwenReady: Bool {
+        QwenImageEditRuntime.resolve(model: QwenImageEditRuntime.highFidelityModel, developmentRoot: developmentRoot).isReady
     }
 
     private var hasMotionDirection: Bool {
@@ -1265,6 +1308,7 @@ DisclosureGroup("Engine / Advanced") {
         editSteps = recipe.steps
         editSeed = recipe.seed
         editReferencePath = recipe.reference?.relativePath
+        editStyleReferencePath = recipe.styleReference?.relativePath
     }
 
     private func duplicateLayer(_ id: UUID) {

@@ -82,3 +82,40 @@ import Testing
     let shot = Shot(name: "Locked", layers: [.init(name: "scene", kind: .background, source: .init(name: "scene", relativePath: "Assets/scene.png"), lockPolicy: .hardPixel)])
     #expect(throws: RenderError.self) { try LTXVideoRenderer.validateSupportedControls(shot) }
 }
+
+@Test func imagePromptSeparatesIdentityFromDrawingStyle() {
+    let character = CharacterBible(
+        name: "Mina",
+        identityNotes: ["star hair clip on the left"],
+        appearance: .init(hair: "short red hair", face: "round green eyes")
+    )
+    let style = StyleBible(lineArt: .init(notes: "thin broken charcoal lines"))
+    let prompt = ImageEditPromptCompiler().compile(
+        direction: "sits at a classroom desk",
+        canvas: .init(width: 1920, height: 1080),
+        layerKind: .character,
+        character: character,
+        style: style,
+        references: .init(identityImageNumber: 2, styleImageNumber: 3)
+    )
+
+    #expect(prompt.contains("IMAGE 2 is an IDENTITY reference only"))
+    #expect(prompt.contains("IMAGE 3 is the authoritative STYLE reference only"))
+    #expect(prompt.contains("star hair clip on the left"))
+    #expect(prompt.contains("thin broken charcoal lines"))
+    #expect(prompt.contains("Avoid generic AI-anime styling"))
+    #expect(prompt.contains("never retain a portrait panel"))
+}
+
+@Test func productionStyleReferencesPreferSceneFramesAndRemoveDuplicates() {
+    let portrait = AssetReference(name: "Character Sheet", relativePath: "Assets/portrait.png")
+    let frame = AssetReference(name: "Production Frame", relativePath: "Assets/frame.png")
+    let duplicate = BibleReference(asset: frame, role: .style, approval: .approved)
+    let style = StyleBible(
+        characterDesign: .init(references: [.init(asset: portrait, role: .style, approval: .approved)]),
+        backgroundArt: .init(references: [duplicate]),
+        compositing: .init(references: [duplicate])
+    )
+
+    #expect(style.approvedProductionReferences == [frame, portrait])
+}

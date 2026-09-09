@@ -8,6 +8,7 @@ public struct ImageEditRequest: Sendable {
     public var referenceData: [Data]
     public var maskData: Data?
     public var prompt: String
+    public var negativePrompt: String?
     public var width: Int
     public var height: Int
     public var steps: Int
@@ -16,11 +17,12 @@ public struct ImageEditRequest: Sendable {
     public var outputDirectory: URL
     public var progress: (@Sendable (RenderProgress) -> Void)?
 
-    public init(sourceData: Data, referenceData: [Data] = [], maskData: Data? = nil, prompt: String, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL, progress: (@Sendable (RenderProgress) -> Void)? = nil) {
+    public init(sourceData: Data, referenceData: [Data] = [], maskData: Data? = nil, prompt: String, negativePrompt: String? = nil, width: Int, height: Int, steps: Int = 20, guidance: Double = 4, seed: Int = 0, outputDirectory: URL, progress: (@Sendable (RenderProgress) -> Void)? = nil) {
         self.sourceData = sourceData
         self.referenceData = referenceData
         self.maskData = maskData
         self.prompt = prompt
+        self.negativePrompt = negativePrompt
         self.width = width
         self.height = height
         self.steps = steps
@@ -92,6 +94,9 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
         if let maskData = request.maskData { try maskData.write(to: mask, options: .atomic) }
 
         var arguments = ["generate", "--model", model, "--task", "edit", "--image", input.path, "--prompt", request.prompt, "--width", "\(request.width)", "--height", "\(request.height)", "--steps", "\(request.steps)", "--guidance", "\(request.guidance)", "--seed", "\(request.seed)", "--low-ram", "--no-progress", "--output", output.path]
+        if let negative = request.negativePrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !negative.isEmpty {
+            arguments += ["--negative", negative]
+        }
         for (index, data) in request.referenceData.enumerated() {
             let reference = request.outputDirectory.appending(path: "reference-\(index + 1).png")
             try data.write(to: reference, options: .atomic)
@@ -145,12 +150,20 @@ public struct QwenImageEditMLXProcessor: ImageEditProcessor {
 
 public struct QwenImageEditRuntime: Equatable, Sendable {
     public static let model = "AbstractFramework/qwen-image-edit-2511-4bit"
+    public static let highFidelityModel = "AbstractFramework/qwen-image-edit-2511-8bit"
     public var executableURL: URL
     public var cacheURL: URL
+    public var modelID: String
+
+    public init(executableURL: URL, cacheURL: URL, model: String = Self.model) {
+        self.executableURL = executableURL
+        self.cacheURL = cacheURL
+        self.modelID = model
+    }
 
     public var isRuntimeReady: Bool { FileManager.default.isExecutableFile(atPath: executableURL.path) }
     public var isModelReady: Bool {
-        let repository = cacheURL.appending(path: "models--AbstractFramework--qwen-image-edit-2511-4bit")
+        let repository = cacheURL.appending(path: "models--\(modelID.replacingOccurrences(of: "/", with: "--"))")
         let snapshots = repository.appending(path: "snapshots")
         if let files = FileManager.default.enumerator(at: repository, includingPropertiesForKeys: nil),
            files.compactMap({ $0 as? URL }).contains(where: { $0.pathExtension == "incomplete" }) { return false }
@@ -175,16 +188,16 @@ public struct QwenImageEditRuntime: Equatable, Sendable {
         if !isRuntimeReady { missing.append("MLX-Gen runtime") }
         if !isModelReady { missing.append("Qwen Image Edit 2511 4-bit model") }
         guard missing.isEmpty else { throw BackendRuntimeError.incomplete("Qwen Image Edit 2511 MLX", missing) }
-        return QwenImageEditMLXProcessor(executableURL: executableURL)
+        return QwenImageEditMLXProcessor(executableURL: executableURL, model: modelID)
     }
 
-    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
+    public static func resolve(model: String = Self.model, environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let executable = environment["RSS_QWEN_EDIT_EXECUTABLE"].map { URL(filePath: $0) }
             ?? developmentRoot?.appending(path: ".venv/bin/mlxgen")
             ?? home.appending(path: ".local/bin/mlxgen")
         let cache = environment["HF_HOME"].map { URL(filePath: $0).appending(path: "hub") }
             ?? home.appending(path: ".cache/huggingface/hub")
-        return Self(executableURL: executable, cacheURL: cache)
+        return Self(executableURL: executable, cacheURL: cache, model: model)
     }
 }

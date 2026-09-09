@@ -187,7 +187,7 @@ public struct StyleProfile: Codable, Hashable, Sendable {
 
     public var promptFragment: String {
         let colors = palette.prefix(6).joined(separator: ", ")
-        return "Approved project look: \(descriptors.joined(separator: ", ")). Representative palette: \(colors). Match the reference line density, color restraint, and cel-shading character."
+        return "Measured traits from the approved style frames: \(descriptors.joined(separator: ", ")). Representative palette: \(colors). Use these measurements to support the actual style image; do not replace its drawing conventions with a generic anime interpretation."
     }
 }
 
@@ -215,6 +215,16 @@ public struct StyleBible: Codable, Hashable, Sendable {
     }
 
     public var dimensions: [StyleDimension] { [characterDesign, lineArt, coloring, shading, backgroundArt, lighting, motion, compositing] }
+
+    public var approvedProductionReferences: [AssetReference] {
+        [compositing, backgroundArt, lineArt, coloring, shading, characterDesign, lighting, motion]
+            .flatMap(\.references)
+            .filter { $0.approval == .approved }
+            .map(\.asset)
+            .reduce(into: []) { result, asset in
+                if !result.contains(where: { $0.relativePath == asset.relativePath }) { result.append(asset) }
+            }
+    }
 }
 
 public enum LayerKind: String, Codable, CaseIterable, Sendable {

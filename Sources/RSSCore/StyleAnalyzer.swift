@@ -54,7 +54,7 @@ public struct StyleAnalyzer: Sendable {
             let b = Int(key & 0xF) * 17
             return String(format: "#%02X%02X%02X", r, g, b)
         }
-        var descriptors = ["clean 2D production drawing"]
+        var descriptors: [String] = []
         descriptors.append(edgeDensity > 0.16 ? "crisp dense line work" : edgeDensity > 0.09 ? "controlled medium line density" : "restrained soft line density")
         descriptors.append(averageSaturation > 0.48 ? "vivid controlled colors" : averageSaturation > 0.28 ? "moderately restrained colors" : "muted restrained colors")
         descriptors.append(averageBrightness > 0.72 ? "bright value range" : averageBrightness < 0.42 ? "low-key value range" : "balanced value range")
