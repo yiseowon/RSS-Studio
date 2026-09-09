@@ -8,7 +8,7 @@ struct ProjectLaunchView: View {
     @Environment(\.newDocument) private var newDocument
     @State private var window: NSWindow?
     @State private var showsNewProject = false
-    @State private var projectName = "Untitled Anime"
+    @State private var projectName = "제목 없는 애니메이션"
     @State private var resolution = Canvas(width: 1920, height: 1080)
     @State private var frameRate = 24
     @State private var shotDuration = 4.0
@@ -23,109 +23,78 @@ struct ProjectLaunchView: View {
             .map { $0 }
     }
 
+    private var launchArtwork: NSImage {
+        guard let url = Bundle.module.url(forResource: "LaunchArtwork", withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return NSImage() }
+        return image
+    }
+
     var body: some View {
-        ZStack {
-            StudioTheme.background
-            .ignoresSafeArea()
+        HStack(spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                Image(nsImage: launchArtwork)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 444, height: 700)
+                    .offset(x: 22)
+                    .clipped()
+                    .accessibilityHidden(true)
 
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 28) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Image(systemName: "film.stack.fill")
-                            .font(.system(size: 42, weight: .semibold))
-                            .foregroundStyle(.tint)
-                        Text("RSS Studio")
-                            .font(.system(size: 26, weight: .semibold))
-                        Text("2D Animation Production")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Text("Build shots with controlled layers, motion, sound, and reproducible AI rendering.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(spacing: 12) {
-                        Button {
-                            projectName = "Untitled Anime"
-                            resolution = Canvas(width: 1920, height: 1080)
-                            frameRate = 24
-                            shotDuration = 4
-                            showsNewProject = true
-                        } label: {
-                            Label("New Project", systemImage: "plus.square.fill")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-
-                        Button(action: chooseProject) {
-                            Label("Open Project…", systemImage: "folder")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                    }
-
-                    Spacer()
-
-                    Label("Local-first · Apple Silicon", systemImage: "lock.shield")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                VStack(spacing: 12) {
+                    LaunchActionButton("새 프로젝트", systemImage: "plus", primary: true, action: beginNewProject)
+                    LaunchActionButton("프로젝트 열기…", systemImage: "folder", action: chooseProject)
                 }
-                .padding(46)
-                .frame(width: 380)
-                .background(StudioTheme.panel)
+                .frame(width: 300)
+                .padding(.leading, 38)
+                .padding(.bottom, 70)
+            }
+            .frame(width: 400, height: 700)
+            .clipped()
 
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Recent Projects").font(.title2.bold())
-                            Text("Continue where you left off.").foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
+            VStack(alignment: .leading, spacing: 22) {
+                Text("최근 프로젝트")
+                    .font(.title2.bold())
 
-                    if recentProjects.isEmpty {
-                        ContentUnavailableView(
-                            "No Recent Projects",
-                            systemImage: "clock.arrow.circlepath",
-                            description: Text("Create a project or open an existing .rssproject file.")
-                        )
+                if recentProjects.isEmpty {
+                    ContentUnavailableView("최근 프로젝트 없음", systemImage: "clock.arrow.circlepath")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                ForEach(recentProjects, id: \.self) { url in
-                                    RecentProjectButton(url: url, action: { open(url) }, remove: { removeRecent(url) })
-                                }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(recentProjects, id: \.self) { url in
+                                RecentProjectButton(url: url, action: { open(url) }, remove: { removeRecent(url) })
                             }
                         }
-                        .id(recentRevision)
                     }
+                    .id(recentRevision)
                 }
-                .padding(40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(minWidth: 900, minHeight: 620)
+            .padding(.top, 44)
+            .padding(.horizontal, 48)
+            .padding(.bottom, 36)
+            .frame(width: 680, height: 700, alignment: .topLeading)
+            .background(StudioTheme.background)
         }
-        .background(WindowCapture { window = $0 })
+        .frame(width: 1080, height: 700)
+        .background(WindowCapture { resolvedWindow in
+            window = resolvedWindow
+            resolvedWindow?.styleMask.remove(.resizable)
+            resolvedWindow?.collectionBehavior.remove(.fullScreenPrimary)
+            resolvedWindow?.standardWindowButton(.zoomButton)?.isEnabled = false
+        })
         .sheet(isPresented: $showsNewProject) {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Create New Project").font(.title2.bold())
-                    Text("You can change production settings later.").foregroundStyle(.secondary)
+                    Text("새 프로젝트").font(.title2.bold())
+                    Text("제작 설정은 나중에도 변경할 수 있습니다.").foregroundStyle(.secondary)
                 }
-                TextField("Project Name", text: $projectName)
+                TextField("프로젝트 이름", text: $projectName)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(create)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                     GridRow {
-                        Text("Canvas").foregroundStyle(.secondary)
-                        Picker("Canvas", selection: $resolution) {
+                        Text("화면 크기").foregroundStyle(.secondary)
+                        Picker("화면 크기", selection: $resolution) {
                             Text("HD · 1920 × 1080").tag(Canvas(width: 1920, height: 1080))
                             Text("HD Ready · 1280 × 720").tag(Canvas(width: 1280, height: 720))
                             Text("Square · 1080 × 1080").tag(Canvas(width: 1080, height: 1080))
@@ -133,19 +102,19 @@ struct ProjectLaunchView: View {
                         .labelsHidden()
                     }
                     GridRow {
-                        Text("Frame Rate").foregroundStyle(.secondary)
-                        Picker("Frame Rate", selection: $frameRate) {
-                            Text("24 fps · Animation").tag(24)
+                        Text("프레임 속도").foregroundStyle(.secondary)
+                        Picker("프레임 속도", selection: $frameRate) {
+                            Text("24 fps · 애니메이션").tag(24)
                             Text("30 fps").tag(30)
                             Text("60 fps").tag(60)
                         }
                         .labelsHidden()
                     }
                     GridRow {
-                        Text("First Shot").foregroundStyle(.secondary)
-                        Picker("First Shot", selection: $shotDuration) {
+                        Text("첫 샷 길이").foregroundStyle(.secondary)
+                        Picker("첫 샷 길이", selection: $shotDuration) {
                             ForEach([2.0, 3.0, 4.0, 5.0, 8.0, 10.0], id: \.self) { seconds in
-                                Text("\(seconds, format: .number.precision(.fractionLength(0))) seconds").tag(seconds)
+                                Text("\(seconds, format: .number.precision(.fractionLength(0)))초").tag(seconds)
                             }
                         }
                         .labelsHidden()
@@ -154,8 +123,8 @@ struct ProjectLaunchView: View {
                 .font(.callout)
                 HStack {
                     Spacer()
-                    Button("Cancel") { showsNewProject = false }
-                    Button("Create Project", action: create)
+                    Button("취소") { showsNewProject = false }
+                    Button("프로젝트 만들기", action: create)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -164,11 +133,19 @@ struct ProjectLaunchView: View {
             .padding(28)
             .frame(width: 600)
         }
-        .alert("Couldn’t Open Project", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
-            Button("OK") { openError = nil }
+        .alert("프로젝트를 열 수 없습니다", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
+            Button("확인") { openError = nil }
         } message: {
-            Text(openError ?? "Unknown error")
+            Text(openError ?? "알 수 없는 오류")
         }
+    }
+
+    private func beginNewProject() {
+        projectName = "제목 없는 애니메이션"
+        resolution = Canvas(width: 1920, height: 1080)
+        frameRate = 24
+        shotDuration = 4
+        showsNewProject = true
     }
 
     private func create() {
@@ -218,6 +195,7 @@ private struct RecentProjectButton: View {
     let url: URL
     let action: () -> Void
     let remove: () -> Void
+    @State private var isHovering = false
 
     private var modified: String? {
         guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
@@ -255,13 +233,60 @@ private struct RecentProjectButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(StudioTheme.panel)
-        .overlay(alignment: .bottom) { Divider() }
-        .contextMenu {
-            Button("Open", action: action)
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            Button("Remove from Recents", action: remove)
+        .background(isHovering ? Color.white.opacity(0.09) : StudioTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(isHovering ? 0.16 : 0.07))
         }
+        .offset(y: isHovering ? -1 : 0)
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .onHover { isHovering = $0 }
+        .contextMenu {
+            Button("열기", action: action)
+            Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            Button("최근 항목에서 제거", action: remove)
+        }
+    }
+}
+
+private struct LaunchActionButton: View {
+    let title: String
+    let systemImage: String
+    let primary: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    init(_ title: String, systemImage: String, primary: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.primary = primary
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .frame(height: 50)
+                .background(
+                    primary
+                        ? StudioTheme.accent.opacity(isHovering ? 1 : 0.9)
+                        : Color.black.opacity(isHovering ? 0.58 : 0.42),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(Color.white.opacity(isHovering ? 0.24 : 0.12))
+                }
+                .shadow(color: primary ? StudioTheme.accent.opacity(isHovering ? 0.35 : 0.14) : .clear, radius: 14, y: 5)
+                .scaleEffect(isHovering ? 1.018 : 1)
+                .offset(y: isHovering ? -1 : 0)
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.15), value: isHovering)
+        .onHover { isHovering = $0 }
     }
 }
 

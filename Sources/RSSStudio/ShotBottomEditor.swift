@@ -2,7 +2,7 @@ import RSSCore
 import SwiftUI
 
 struct ShotBottomEditor: View {
-    enum Mode: String, CaseIterable { case timeline = "Timeline", xSheet = "X-Sheet", curves = "Curves" }
+    enum Mode: String, CaseIterable { case timeline = "타임라인", xSheet = "노출표", curves = "곡선" }
     @Binding var shot: Shot
     let selectedLayerID: UUID?
     @Binding var playhead: Int
@@ -15,18 +15,18 @@ struct ShotBottomEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Bottom Editor", selection: $mode) {
+                Picker("하단 편집기", selection: $mode) {
                     ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
                 Spacer()
                 if mode == .timeline {
-                    Button("Fit") { zoom = 1 }.help("Fit the entire shot in the timeline")
-                    Slider(value: $zoom, in: 1...8).frame(width: 70).accessibilityLabel("Timeline Zoom")
+                    Button("전체 보기") { zoom = 1 }.help("전체 샷을 타임라인에 맞춥니다")
+                    Slider(value: $zoom, in: 1...8).frame(width: 70).accessibilityLabel("타임라인 확대")
                 }
             }.font(.caption).padding(8)
             HStack {
-                Button("First Frame", systemImage: "backward.end") { playhead = 0 }.labelStyle(.iconOnly).help("First Frame")
-                Slider(value: Binding(get: { Double(playhead) }, set: { playhead = Int($0.rounded()) }), in: 0...Double(max(1, shot.frameCount - 1)), step: 1).accessibilityLabel("Playhead")
+                Button("첫 프레임", systemImage: "backward.end") { playhead = 0 }.labelStyle(.iconOnly).help("첫 프레임")
+                Slider(value: Binding(get: { Double(playhead) }, set: { playhead = Int($0.rounded()) }), in: 0...Double(max(1, shot.frameCount - 1)), step: 1).accessibilityLabel("재생 헤드")
                 Text("F\(playhead + 1) / \(shot.frameCount)").monospacedDigit().fixedSize()
             }.font(.caption).padding(.horizontal, 8).padding(.bottom, 6)
             Divider()
@@ -46,16 +46,16 @@ struct ShotBottomEditor: View {
     private var timeline: some View {
         ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 2) {
-                trackRow("Camera", markers: shot.tracks.filter { $0.target == .camera }.flatMap(\.keyframes).map(\.frame))
+                trackRow("카메라", markers: shot.tracks.filter { $0.target == .camera }.flatMap(\.keyframes).map(\.frame))
                 ForEach(shot.layers) { layer in
                     trackRow(layer.name, markers: shot.tracks.filter { $0.target == .layer(layer.id) }.flatMap(\.keyframes).map(\.frame))
                 }
-                trackRow("Performance", markers: shot.performanceBeats.map(\.frame))
+                trackRow("연기", markers: shot.performanceBeats.map(\.frame))
                 ForEach(shot.audioClips) { clip in
                     trackRow(clip.name, markers: [], span: clip.startFrame..<(clip.startFrame + clip.frameCount))
                 }
-                trackRow("Dialogue", markers: shot.dialogueCues.map(\.startFrame))
-                trackRow("Visemes", markers: shot.dialogueCues.flatMap(\.visemes).map(\.frame))
+                trackRow("대사", markers: shot.dialogueCues.map(\.startFrame))
+                trackRow("입 모양", markers: shot.dialogueCues.flatMap(\.visemes).map(\.frame))
             }.padding(8)
         }
     }
@@ -66,10 +66,10 @@ struct ShotBottomEditor: View {
             ZStack(alignment: .leading) {
                 Rectangle().fill(Color.white.opacity(0.035))
                 if let span {
-                    Rectangle().fill(StudioTheme.accent.opacity(0.35)).frame(width: CGFloat(span.count) * pixelsPerFrame).offset(x: CGFloat(span.lowerBound) * pixelsPerFrame)
+                    Rectangle().fill(StudioTheme.prism.opacity(0.38)).frame(width: CGFloat(span.count) * pixelsPerFrame).offset(x: CGFloat(span.lowerBound) * pixelsPerFrame)
                 }
                 ForEach(Array(Set(markers)).sorted(), id: \.self) { frame in
-                    Image(systemName: "diamond.fill").font(.system(size: 7)).foregroundStyle(StudioTheme.accent).offset(x: CGFloat(frame) * pixelsPerFrame)
+                    Image(systemName: "diamond.fill").font(.system(size: 7)).foregroundStyle(StudioTheme.prism).offset(x: CGFloat(frame) * pixelsPerFrame)
                 }
                 Rectangle().fill(.white).frame(width: 1).offset(x: CGFloat(playhead) * pixelsPerFrame)
             }
@@ -95,14 +95,14 @@ private struct TrackCurveEditor: View {
         VStack(spacing: 8) {
             if let track {
                 HStack {
-                    Picker("Track", selection: $trackID) {
-                        Text("Select Track").tag(UUID?.none)
+                    Picker("트랙", selection: $trackID) {
+                        Text("트랙 선택").tag(UUID?.none)
                         ForEach(shot.tracks) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    Picker("Property", selection: $property) { ForEach(properties, id: \.self) { Text($0).tag($0) } }
-                    TextField("Value", value: valueBinding(track), format: .number).textFieldStyle(.roundedBorder).frame(width: 90)
+                    Picker("속성", selection: $property) { ForEach(properties, id: \.self) { Text($0).tag($0) } }
+                    TextField("값", value: valueBinding(track), format: .number).textFieldStyle(.roundedBorder).frame(width: 90)
                     ForEach(Interpolation.allCases, id: \.self) { interpolation in
-                        Button(interpolation.rawValue == "easeInOut" ? "Ease" : interpolation.rawValue.capitalized) {
+                        Button(interpolation.label) {
                             edit(track, value: nil, interpolation: interpolation)
                         }
                     }
@@ -120,9 +120,9 @@ private struct TrackCurveEditor: View {
                     let x = Double(playhead) / Double(max(shot.frameCount - 1, 1)) * size.width
                     context.stroke(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(.white))
                 }.frame(minHeight: 90)
-                Text("Auto-fit · Hold / Linear / Ease interpolation · editing a value sets a grouped keyframe at the playhead.").font(.caption2).foregroundStyle(.secondary)
+                Text("자동 맞춤 · 유지 / 선형 / 부드러운 보간 · 값을 편집하면 재생 헤드에 키프레임이 생깁니다.").font(.caption2).foregroundStyle(.secondary)
             } else {
-                Text("No keyframes — add a Transform or Camera keyframe to edit curves.").foregroundStyle(.secondary)
+                Text("키프레임이 없습니다. 변형 또는 카메라 키프레임을 추가하세요.").foregroundStyle(.secondary)
             }
         }.padding(10)
         .onAppear { trackID = track?.id; property = properties.first ?? "x" }

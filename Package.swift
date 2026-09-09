@@ -10,7 +10,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "RSSCore"),
-        .executableTarget(name: "RSSStudio", dependencies: ["RSSCore"]),
+        .executableTarget(
+            name: "RSSStudio",
+            dependencies: ["RSSCore"],
+            resources: [.process("Resources")]
+        ),
         .testTarget(name: "RSSCoreTests", dependencies: ["RSSCore"])
     ]
 )

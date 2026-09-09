@@ -6,12 +6,12 @@ import UniformTypeIdentifiers
 extension LockPolicy {
     var displayName: String {
         switch self {
-        case .hardPixel: "Exact Pixels"
-        case .layer: "Layer"
-        case .structure: "Structure"
-        case .identity: "Identity"
-        case .style: "Style"
-        case .free: "Free"
+        case .hardPixel: "픽셀 고정"
+        case .layer: "레이어"
+        case .structure: "구조"
+        case .identity: "인물"
+        case .style: "작화"
+        case .free: "자유"
         }
     }
 }
@@ -19,9 +19,40 @@ extension LockPolicy {
 extension ReferenceRole {
     var displayName: String {
         switch self {
-        case .threeQuarter: "Three Quarter"
-        case .fullBody: "Full Body"
-        default: rawValue.capitalized
+        case .front: "정면"
+        case .side: "측면"
+        case .back: "후면"
+        case .threeQuarter: "사선"
+        case .fullBody: "전신"
+        case .expression: "표정"
+        case .face: "얼굴"
+        case .costume: "의상"
+        case .color: "색상"
+        case .environment: "환경"
+        case .style: "작화"
+        case .other: "기타"
+        }
+    }
+}
+
+extension ReferenceApproval {
+    var displayName: String {
+        switch self {
+        case .generated: "생성됨"
+        case .approved: "승인"
+        case .rejected: "거절"
+        }
+    }
+}
+
+extension LayerKind {
+    var displayName: String {
+        switch self {
+        case .character: "캐릭터"
+        case .background: "배경"
+        case .prop: "소품"
+        case .effect: "효과"
+        case .adjustment: "조정"
         }
     }
 }
@@ -43,19 +74,19 @@ struct ReferenceBrowser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("Add Reference", systemImage: "photo.badge.plus", action: importImages)
+                Button("레퍼런스 추가", systemImage: "photo.badge.plus", action: importImages)
                 Spacer()
-                Toggle("List", isOn: $listMode).toggleStyle(.button).help("Switch reference grid and list")
+                Toggle("목록", isOn: $listMode).toggleStyle(.button).help("격자와 목록 보기 전환")
             }
             HStack {
-                TextField("Search references", text: $query).textFieldStyle(.roundedBorder)
-                Picker("Filter", selection: $approval) {
-                    Text("All").tag(ReferenceApproval?.none)
-                    ForEach(ReferenceApproval.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                TextField("레퍼런스 검색", text: $query).textFieldStyle(.roundedBorder)
+                Picker("필터", selection: $approval) {
+                    Text("전체").tag(ReferenceApproval?.none)
+                    ForEach(ReferenceApproval.allCases, id: \.self) { Text($0.displayName).tag(Optional($0)) }
                 }.labelsHidden().frame(width: 115)
             }
             if visible.isEmpty {
-                Text(references.isEmpty ? "No References — add reference images for better consistency." : "No matching references.")
+                Text(references.isEmpty ? "레퍼런스가 없습니다. 일관성을 높일 이미지를 추가하세요." : "일치하는 레퍼런스가 없습니다.")
                     .font(.caption).foregroundStyle(.secondary).padding(.vertical, 12)
             }
             LazyVGrid(columns: listMode ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 160), spacing: 8)], spacing: 8) {
@@ -69,11 +100,11 @@ struct ReferenceBrowser: View {
             VStack(spacing: 8) {
                 Text(asset.name).font(.headline)
                 if let image = image(asset) { Image(nsImage: image).resizable().scaledToFit() }
-                Button("Done") { preview = nil }.keyboardShortcut(.cancelAction)
+                Button("완료") { preview = nil }.keyboardShortcut(.cancelAction)
             }.padding(16).frame(minWidth: 500, idealWidth: 720, minHeight: 450, idealHeight: 700)
         }
-        .alert("Couldn’t Add Reference", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
+        .alert("레퍼런스를 추가할 수 없습니다", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("확인") { error = nil }
         } message: { Text(error ?? "") }
     }
 
@@ -87,15 +118,15 @@ struct ReferenceBrowser: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: listMode ? 64 : 140)
                 .background(Color.black.opacity(0.3))
-            }.buttonStyle(.plain).help("Preview \(reference.asset.name)")
+            }.buttonStyle(.plain).help("\(reference.asset.name) 미리 보기")
             Text(reference.asset.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-            Picker("Role", selection: binding(reference).role) {
+            Picker("용도", selection: binding(reference).role) {
                 ForEach(ReferenceRole.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
-            Picker("Approval", selection: binding(reference).approval) {
-                ForEach(ReferenceApproval.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            Picker("승인", selection: binding(reference).approval) {
+                ForEach(ReferenceApproval.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
-            Button("Remove Reference", systemImage: "trash", role: .destructive) {
+            Button("레퍼런스 제거", systemImage: "trash", role: .destructive) {
                 references.removeAll { $0.id == reference.id }
             }.buttonStyle(.borderless)
         }
@@ -118,7 +149,7 @@ struct ReferenceBrowser: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.prompt = "Add Reference"
+        panel.prompt = "레퍼런스 추가"
         guard panel.runModal() == .OK else { return }
         do {
             for url in panel.urls {

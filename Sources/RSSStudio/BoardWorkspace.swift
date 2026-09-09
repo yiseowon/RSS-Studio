@@ -10,6 +10,7 @@ struct BoardWorkspace: View {
     let duplicateShot: (UUID) -> Void
     let deleteShot: (UUID) -> Void
     let openShot: () -> Void
+    @State private var hoveredShotID: UUID?
 
     private var selectedIndex: Int? {
         guard case .shot(let id) = selection else { return project.shots.indices.first }
@@ -19,19 +20,19 @@ struct BoardWorkspace: View {
     var body: some View {
         HSplitView {
             List(selection: $selection) {
-                Section("SHOTS") {
+                Section("샷") {
                     ForEach(project.shots) { shot in
                         Label(shot.name, systemImage: "film.stack")
                             .tag(SidebarSelection.shot(shot.id))
                             .contextMenu {
-                                Button("Duplicate Shot") { duplicateShot(shot.id) }
-                                Button("Delete Shot", role: .destructive) { deleteShot(shot.id) }.disabled(project.shots.count <= 1)
+                                Button("샷 복제") { duplicateShot(shot.id) }
+                                Button("샷 삭제", role: .destructive) { deleteShot(shot.id) }.disabled(project.shots.count <= 1)
                             }
                     }
                 }
             }
             .listStyle(.sidebar)
-            .safeAreaInset(edge: .bottom) { Button("Add Shot", systemImage: "plus", action: addShot).padding(10) }
+            .safeAreaInset(edge: .bottom) { Button("샷 추가", systemImage: "plus", action: addShot).padding(10) }
             .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
 
             ScrollView {
@@ -59,10 +60,17 @@ struct BoardWorkspace: View {
                                 }
                             }
                             .padding(9)
-                            .background(selection == .shot(shot.id) ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 3))
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(selection == .shot(shot.id) ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: selection == .shot(shot.id) ? 2 : 1))
+                            .background(selection == .shot(shot.id) ? StudioTheme.raisedPanel : hoveredShotID == shot.id ? StudioTheme.raisedPanel.opacity(0.78) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 9)
+                                    .stroke(selection == .shot(shot.id) ? AnyShapeStyle(StudioTheme.prism) : AnyShapeStyle(Color(nsColor: .separatorColor)), lineWidth: selection == .shot(shot.id) ? 2 : 1)
+                            }
                         }
                         .buttonStyle(.plain)
+                        .offset(y: hoveredShotID == shot.id ? -2 : 0)
+                        .shadow(color: hoveredShotID == shot.id ? StudioTheme.violet.opacity(0.15) : .clear, radius: 10, y: 4)
+                        .animation(.easeOut(duration: 0.14), value: hoveredShotID)
+                        .onHover { hoveredShotID = $0 ? shot.id : nil }
                         .simultaneousGesture(TapGesture(count: 2).onEnded { selection = .shot(shot.id); openShot() })
                         .draggable(shot.id.uuidString)
                         .dropDestination(for: String.self) { values, _ in
@@ -81,23 +89,23 @@ struct BoardWorkspace: View {
 
             if let index = selectedIndex {
                 Form {
-                    Section("SHOT DETAILS") {
-                        TextField("Name", text: $project.shots[index].name)
-                        Stepper("Duration: \(Double(project.shots[index].frameCount) / project.frameRate.value, specifier: "%.1f")s", value: Binding(get: { Int((Double(project.shots[index].frameCount) / project.frameRate.value).rounded()) }, set: { project.shots[index].resize(to: Int(Double($0) * project.frameRate.value)) }), in: 2...10)
-                        LabeledContent("Total Frames", value: "\(project.shots[index].frameCount)")
+                    Section("샷 정보") {
+                        TextField("이름", text: $project.shots[index].name)
+                        Stepper("길이: \(Double(project.shots[index].frameCount) / project.frameRate.value, specifier: "%.1f")초", value: Binding(get: { Int((Double(project.shots[index].frameCount) / project.frameRate.value).rounded()) }, set: { project.shots[index].resize(to: Int(Double($0) * project.frameRate.value)) }), in: 2...10)
+                        LabeledContent("전체 프레임", value: "\(project.shots[index].frameCount)")
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Director Notes").font(.caption).foregroundStyle(.secondary)
+                            Text("연출 노트").font(.caption).foregroundStyle(.secondary)
                             TextEditor(text: $project.shots[index].motionPrompt)
                                 .font(.body)
                                 .frame(minHeight: 120, idealHeight: 160)
                                 .padding(6)
                                 .background(Color(nsColor: .textBackgroundColor))
                                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(nsColor: .separatorColor)))
-                                .accessibilityLabel("Director Notes")
+                                .accessibilityLabel("연출 노트")
                         }
                     }
-                    Section("CAST / LOCATION") {
-                        Menu("Add Character") {
+                    Section("캐릭터 / 장소") {
+                        Menu("캐릭터 추가") {
                             ForEach(project.characters) { character in
                                 Button(character.name) {
                                     let source = character.references.first { $0.approval == .approved }?.asset
@@ -105,7 +113,7 @@ struct BoardWorkspace: View {
                                 }
                             }
                         }.disabled(project.characters.isEmpty)
-                        Menu("Add Location") {
+                        Menu("장소 추가") {
                             ForEach(project.locations) { location in
                                 Button(location.name) {
                                     let source = location.references.first { $0.approval == .approved }?.asset
@@ -115,11 +123,11 @@ struct BoardWorkspace: View {
                         }.disabled(project.locations.isEmpty)
                         ForEach(project.shots[index].layers) { layer in
                             Label(layer.name, systemImage: layer.source == nil ? "exclamationmark.circle" : "checkmark.circle")
-                                .help(layer.source == nil ? "No image reference assigned" : "Image reference assigned")
+                                .help(layer.source == nil ? "이미지 레퍼런스 없음" : "이미지 레퍼런스 연결됨")
                         }
                     }
                     Section {
-                        Button("Open in Shot Workspace", systemImage: "viewfinder", action: openShot)
+                        Button("샷 작업 공간에서 열기", systemImage: "viewfinder", action: openShot)
                             .buttonStyle(.borderedProminent)
                     }
                 }

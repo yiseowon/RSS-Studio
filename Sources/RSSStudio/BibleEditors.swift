@@ -10,40 +10,40 @@ struct CharacterBibleEditor: View {
     var body: some View {
         Form {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Character Name").font(.caption).foregroundStyle(.secondary)
-                TextField("Enter character name", text: $character.name)
+                Text("캐릭터 이름").font(.caption).foregroundStyle(.secondary)
+                TextField("캐릭터 이름 입력", text: $character.name)
                     .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Character Name")
-                    .help("Click to rename this character")
+                    .accessibilityLabel("캐릭터 이름")
+                    .help("클릭해 캐릭터 이름 변경")
             }
-            DisclosureGroup("Reference readiness") {
+            DisclosureGroup("레퍼런스 준비 상태") {
                 ForEach([ReferenceRole.front, .threeQuarter, .side, .back, .fullBody, .expression, .costume], id: \.self) { role in
                     let ready = character.references.contains { $0.role == role && $0.approval == .approved }
                     LabeledContent(role.displayName) {
-                        Label(ready ? "Ready" : "Missing", systemImage: ready ? "checkmark.circle" : "circle.dashed")
+                        Label(ready ? "준비됨" : "없음", systemImage: ready ? "checkmark.circle" : "circle.dashed")
                             .foregroundStyle(ready ? .primary : .secondary)
                     }
                 }
             }
-            Section("Description") {
+            Section("설명") {
                 TextEditor(text: $character.description).frame(minHeight: 80)
             }
-            Section("Identity Rules") {
+            Section("인물 고정 규칙") {
                 ForEach(character.identityNotes.indices, id: \.self) { index in
                     HStack {
-                        TextField("Rule", text: $character.identityNotes[index])
-                        Button("Remove Rule", systemImage: "minus.circle") { character.identityNotes.remove(at: index) }
-                            .labelStyle(.iconOnly).help("Remove this identity rule")
+                        TextField("규칙", text: $character.identityNotes[index])
+                        Button("규칙 제거", systemImage: "minus.circle") { character.identityNotes.remove(at: index) }
+                            .labelStyle(.iconOnly).help("이 규칙 제거")
                     }
                 }
-                Button("Add Identity Rule", systemImage: "plus") { character.identityNotes.append("") }
+                Button("고정 규칙 추가", systemImage: "plus") { character.identityNotes.append("") }
             }
-            Section("Appearance") {
-                TextField("Hair", text: $character.appearance.hair)
-                TextField("Face", text: $character.appearance.face)
-                TextField("Body", text: $character.appearance.body)
+            Section("외형") {
+                TextField("머리", text: $character.appearance.hair)
+                TextField("얼굴", text: $character.appearance.face)
+                TextField("체형", text: $character.appearance.body)
             }
-            Section("References") {
+            Section("레퍼런스") {
                 ReferenceBrowser(references: $character.references, assets: $assets, defaultRole: .fullBody)
             }
 
@@ -60,12 +60,12 @@ struct LocationBibleEditor: View {
 
     var body: some View {
         Form {
-            TextField("Location Name", text: $location.name)
+            TextField("장소 이름", text: $location.name)
                 .textFieldStyle(.roundedBorder)
-            Section("Description") {
+            Section("설명") {
                 TextEditor(text: $location.description).frame(minHeight: 100)
             }
-            Section("References") {
+            Section("레퍼런스") {
                 ReferenceBrowser(references: $location.references, assets: $assets, defaultRole: .environment)
             }
 
@@ -82,15 +82,15 @@ struct StyleBibleEditor: View {
 
     var body: some View {
         Form {
-            Section("Style Lab") {
-                Text("Add production frames or design references. RSS analyzes their palette, line density, saturation, and value range locally.")
+            Section("작화 연구실") {
+                Text("완성 프레임이나 디자인 레퍼런스를 추가하세요. 색상, 선 밀도, 채도와 명암 범위를 로컬에서 분석합니다.")
                     .font(.callout).foregroundStyle(.secondary)
-                Text("This creates reference guidance, not a trained drawing model. Review generated artwork against your references.")
+                Text("분석 결과는 생성 모델의 작화 안내로 사용됩니다. 생성된 그림을 레퍼런스와 비교해 검토하세요.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button("Add Style References", systemImage: "photo.stack") { importAndClassifyReferences() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Summarize Color & Lines", systemImage: "eyedropper.halffull") { analyzeStyle() }
+                    Button("작화 레퍼런스 추가", systemImage: "photo.stack") { importAndClassifyReferences() }
+                        .buttonStyle(PrismProminentButtonStyle())
+                    Button("색상과 선 분석", systemImage: "eyedropper.halffull") { analyzeStyle() }
                         .disabled(style.dimensions.flatMap(\.references).isEmpty)
                 }
                 if let profile = style.profile {
@@ -98,7 +98,7 @@ struct StyleBibleEditor: View {
                         HStack {
                             Text(profile.name).font(.headline)
                             Spacer()
-                            Text("\(profile.referenceCount) references").font(.caption).foregroundStyle(.secondary)
+                            Text("레퍼런스 \(profile.referenceCount)개").font(.caption).foregroundStyle(.secondary)
                         }
                         HStack(spacing: 5) {
                             ForEach(profile.palette, id: \.self) { hex in
@@ -114,20 +114,20 @@ struct StyleBibleEditor: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
                 }
             }
-            dimension("Character Design", $style.characterDesign)
-            dimension("Line Art", $style.lineArt)
-            dimension("Coloring", $style.coloring)
-            dimension("Shading", $style.shading)
-            dimension("Background Art", $style.backgroundArt)
-            dimension("Lighting", $style.lighting)
-            dimension("Motion", $style.motion)
-            dimension("Photography / Composite", $style.compositing)
+            dimension("캐릭터 디자인", $style.characterDesign)
+            dimension("선화", $style.lineArt)
+            dimension("채색", $style.coloring)
+            dimension("명암", $style.shading)
+            dimension("배경 미술", $style.backgroundArt)
+            dimension("조명", $style.lighting)
+            dimension("움직임", $style.motion)
+            dimension("촬영 / 합성", $style.compositing)
         }
         .formStyle(.grouped)
-        .navigationTitle("Style Bible")
-        .alert("Couldn’t Add Style Reference", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
-            Button("OK") { importError = nil }
-        } message: { Text(importError ?? "Unknown error") }
+        .navigationTitle("스타일 바이블")
+        .alert("작화 레퍼런스를 추가할 수 없습니다", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("확인") { importError = nil }
+        } message: { Text(importError ?? "알 수 없는 오류") }
     }
 
     private func dimension(_ title: String, _ value: Binding<StyleDimension>) -> some View {
@@ -142,8 +142,8 @@ struct StyleBibleEditor: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.message = "Choose animation frames or design references for this project look."
-        panel.prompt = "Add References"
+        panel.message = "프로젝트 작화에 사용할 애니메이션 프레임이나 디자인 레퍼런스를 선택하세요."
+        panel.prompt = "레퍼런스 추가"
         guard panel.runModal() == .OK else { return }
         do {
             for url in panel.urls {

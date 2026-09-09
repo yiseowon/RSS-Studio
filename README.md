@@ -1,6 +1,6 @@
-# RSS Studio
+# RSS Studio Pro
 
-RSS Studio는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메이션 제작 도구**입니다. 한 문장으로 영상을 뽑는 생성기가 아니라, 사용자가 샷·레이어·키프레임·노출표·레퍼런스·Take를 직접 관리하는 전문 제작 환경을 목표로 합니다.
+RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메이션 제작 도구**입니다. 한 문장으로 영상을 뽑는 생성기가 아니라, 사용자가 샷·레이어·키프레임·노출표·레퍼런스·Take를 직접 관리하는 전문 제작 환경을 목표로 합니다.
 
 현재 저장소는 동작하는 MVP입니다. 프로젝트 편집, 이미지 기반 샷 구성, MLX 이미지 편집, 이미지 투 비디오 생성, Metal 합성, Take 비교와 시퀀스 출력까지 하나의 macOS 앱에서 연결합니다. 다만 생성 모델의 작화 일관성과 복수 인물 연기는 아직 상업 애니메이션 완성도에 도달하지 않았습니다.
 
@@ -105,7 +105,7 @@ Finder에서 실행할 수 있는 개발용 앱 번들은 다음 명령으로 �
 
 ```sh
 ./scripts/build-app.sh
-open "dist/RSS Studio.app"
+open "dist/RSS Studio Pro.app"
 ```
 
 이 번들은 로컬 테스트용 ad-hoc 서명을 사용합니다. 다른 Mac에 배포하려면 Developer ID 서명과 공증이 별도로 필요합니다.

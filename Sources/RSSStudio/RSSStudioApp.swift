@@ -11,15 +11,16 @@ enum SidebarSelection: Hashable {
 }
 
 private enum CanvasTool: String, CaseIterable { case foreground, background, brushAdd, brushErase }
-private enum ViewerMode: String, CaseIterable { case edit = "Edit", result = "Result", compare = "Compare" }
-private enum InspectorTab: String, CaseIterable { case layers = "Layers", motion = "Motion", audio = "Audio", generate = "Generate" }
+private enum ViewerMode: String, CaseIterable { case edit = "편집", result = "결과", compare = "비교" }
+private enum InspectorTab: String, CaseIterable { case layers = "레이어", motion = "모션", audio = "오디오", generate = "생성" }
 @main
 struct RSSStudioApp: App {
     var body: some Scene {
-        WindowGroup("RSS Studio", id: "project-launch") {
+        WindowGroup("RSS Studio Pro", id: "project-launch") {
             ProjectLaunchView()
         }
         .defaultSize(width: 1080, height: 700)
+        .windowResizability(.contentSize)
 
         DocumentGroup(newDocument: RSSProjectDocument()) { file in
             EditorView(project: file.$document.project, assets: file.$document.assets)
@@ -40,34 +41,34 @@ private struct BackendSettingsView: View {
     var body: some View {
         Form {
             LabeledContent("SAM 2.1 MLX") {
-                Label(runtime.isReady ? "Ready" : "Setup required", systemImage: runtime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                Label(runtime.isReady ? "준비됨" : "설정 필요", systemImage: runtime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(runtime.isReady ? .green : .orange)
             }
             if !runtime.isReady {
-                Text("Missing: \(runtime.missingComponents.joined(separator: ", "))")
+                Text("누락: \(runtime.missingComponents.joined(separator: ", "))")
                     .foregroundStyle(.secondary)
             }
-            LabeledContent("Weights", value: runtime.weightsURL.path)
+            LabeledContent("가중치", value: runtime.weightsURL.path)
                 .textSelection(.enabled)
             Divider()
             LabeledContent("Depth Anything V2 Core ML") {
-                Label(depthRuntime.isReady ? "Model ready" : "Model required", systemImage: depthRuntime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                Label(depthRuntime.isReady ? "모델 준비됨" : "모델 필요", systemImage: depthRuntime.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(depthRuntime.isReady ? .green : .orange)
             }
-            LabeledContent("Model", value: depthRuntime.modelURL.path)
+            LabeledContent("모델", value: depthRuntime.modelURL.path)
                 .textSelection(.enabled)
             Divider()
             LabeledContent("Qwen Image Edit · 4-bit") {
-                Label(qwenRuntime.isReady ? "Ready" : qwenRuntime.isRuntimeReady ? "Downloading model" : "Setup required", systemImage: qwenRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                Label(qwenRuntime.isReady ? "준비됨" : qwenRuntime.isRuntimeReady ? "모델 다운로드 중" : "설정 필요", systemImage: qwenRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(qwenRuntime.isReady ? .green : .orange)
             }
             LabeledContent("Qwen Image Edit · 8-bit Final") {
-                Label(qwenHighFidelityRuntime.isReady ? "Ready" : qwenHighFidelityRuntime.isRuntimeReady ? "Model required" : "Setup required", systemImage: qwenHighFidelityRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                Label(qwenHighFidelityRuntime.isReady ? "준비됨" : qwenHighFidelityRuntime.isRuntimeReady ? "모델 필요" : "설정 필요", systemImage: qwenHighFidelityRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(qwenHighFidelityRuntime.isReady ? .green : .orange)
             }
             Divider()
             LabeledContent("LTX 2.5 MLX") {
-                Label(ltxRuntime.isReady ? "Ready" : "Downloading model", systemImage: ltxRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                Label(ltxRuntime.isReady ? "준비됨" : "모델 다운로드 중", systemImage: ltxRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(ltxRuntime.isReady ? .green : .orange)
             }
         }
@@ -90,7 +91,7 @@ private struct EditorView: View {
     @State private var showsDepth = false
     @State private var isMaskEditing = false
     @State private var maskSnapshot: [UUID: Layer] = [:]
-    @State private var renderStatus = "Ready"
+    @State private var renderStatus = "준비"
     @State private var isRendering = false
     @State private var renderTask: Task<Void, Never>?
     @State private var renderStartedAt: Date?
@@ -136,11 +137,16 @@ private struct EditorView: View {
         .tint(StudioTheme.accent)
         .preferredColorScheme(.dark)
         .focusedSceneValue(\.workspaceSelection, $workspace)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            ZStack {
+                StudioTheme.background
+                StudioTheme.prismSubtle.opacity(0.28)
+            }
+        }
         .background(WorkspaceWindowFitter())
         .onChange(of: activeTask) { old, new in
             if let old, new == nil {
-                activityHistory.append(StudioActivityEntry(task: old, outcome: renderStatus == "Ready" ? "Finished — see operation result" : renderStatus))
+                activityHistory.append(StudioActivityEntry(task: old, outcome: renderStatus == "준비" ? "완료됨 — 작업 결과를 확인하세요" : renderStatus))
                 if activityHistory.count > 30 { activityHistory.removeFirst() }
             }
         }
@@ -181,8 +187,8 @@ private struct EditorView: View {
                 break
             }
         }
-        .alert("Project Check", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
-            Button("OK") { projectCheckReport = nil }
+        .alert("프로젝트 검사", isPresented: Binding(get: { projectCheckReport != nil }, set: { if !$0 { projectCheckReport = nil } })) {
+            Button("확인") { projectCheckReport = nil }
         } message: {
             Text(projectCheckReport ?? "")
         }
@@ -216,8 +222,8 @@ private struct EditorView: View {
     private var shotWorkspace: some View {
         HSplitView {
             VStack(spacing: 0) {
-                Picker("Shot", selection: $selection) {
-                    Text("Select Shot").tag(SidebarSelection?.none)
+                Picker("샷", selection: $selection) {
+                    Text("샷 선택").tag(SidebarSelection?.none)
                     ForEach(project.shots) { shot in
                         Text(shot.name).tag(Optional(SidebarSelection.shot(shot.id)))
                     }
@@ -250,25 +256,30 @@ private struct EditorView: View {
             .frame(minWidth: 420, idealWidth: 820, maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 10) {
-                    Picker("Viewer", selection: $viewerMode) {
+                    Picker("뷰어", selection: $viewerMode) {
                         ForEach(ViewerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
-                    Button(isPlaying ? "Stop" : "Play", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
+                    Button(isPlaying ? "정지" : "재생", systemImage: isPlaying ? "stop.fill" : "play.fill") { togglePlayback() }
                         .disabled(viewerMode != .edit)
-                    Button("Previous Frame", systemImage: "backward.frame") { playhead = max(0, playhead - 1) }.labelStyle(.iconOnly).help("Previous Frame")
-                    Button("Next Frame", systemImage: "forward.frame") {
+                    Button("이전 프레임", systemImage: "backward.frame") { playhead = max(0, playhead - 1) }.labelStyle(.iconOnly).help("이전 프레임")
+                    Button("다음 프레임", systemImage: "forward.frame") {
                         if let index = selectedShotIndex { playhead = min(project.shots[index].frameCount - 1, playhead + 1) }
-                    }.labelStyle(.iconOnly).help("Next Frame")
+                    }.labelStyle(.iconOnly).help("다음 프레임")
                     Text("F\(playhead + 1)").monospacedDigit()
                     Spacer()
-                }.font(.system(size: 11)).controlSize(.small).padding(8).background(StudioTheme.panel)
+                }
+                .font(.system(size: 11))
+                .controlSize(.small)
+                .padding(8)
+                .background(StudioTheme.panel)
+                .overlay(alignment: .bottom) { StudioTheme.prism.opacity(0.45).frame(height: 1) }
             }
         
             Group {
                 if let index = selectedShotIndex {
                     LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, locations: project.locations, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, editMask: beginMaskEditing, toggleDepth: { showsDepth.toggle() })
                 } else {
-                    ContentUnavailableView("Select a shot", systemImage: "film")
+                    ContentUnavailableView("샷을 선택하세요", systemImage: "film")
                 }
             }
             .frame(minWidth: 330, idealWidth: 370, maxWidth: 550, maxHeight: .infinity)
@@ -297,7 +308,7 @@ private struct EditorView: View {
 
     private var shotSidebar: some View {
         List(selection: $selection) {
-            Section("SHOTS") {
+            Section("샷") {
                 ForEach(project.shots) { shot in shotRow(shot) }
             }
         }
@@ -307,16 +318,16 @@ private struct EditorView: View {
 
     private var projectSidebar: some View {
         List(selection: $selection) {
-            Section("CHARACTERS") {
+            Section("캐릭터") {
                 ForEach(project.characters) { character in characterRow(character) }
-                Button("Add Character", systemImage: "plus", action: addCharacter)
+                Button("캐릭터 추가", systemImage: "plus", action: addCharacter)
             }
-            Section("LOCATIONS") {
+            Section("장소") {
                 ForEach(project.locations) { location in locationRow(location) }
-                Button("Add Location", systemImage: "plus", action: addLocation)
+                Button("장소 추가", systemImage: "plus", action: addLocation)
             }
-            Section("LOOK") {
-                Label("Style Bible", systemImage: "paintpalette").tag(SidebarSelection.style)
+            Section("작화") {
+                Label("스타일 바이블", systemImage: "paintpalette").tag(SidebarSelection.style)
             }
         }
         .listStyle(.sidebar)
@@ -327,8 +338,8 @@ private struct EditorView: View {
         Label(shot.name, systemImage: "film.stack")
             .tag(SidebarSelection.shot(shot.id))
             .contextMenu {
-                Button("Duplicate Shot", systemImage: "plus.square.on.square") { duplicateShot(shot.id) }
-                Button("Delete Shot", systemImage: "trash", role: .destructive) { deleteShot(shot.id) }
+                Button("샷 복제", systemImage: "plus.square.on.square") { duplicateShot(shot.id) }
+                Button("샷 삭제", systemImage: "trash", role: .destructive) { deleteShot(shot.id) }
                     .disabled(project.shots.count == 1)
             }
     }
@@ -365,13 +376,13 @@ private struct EditorView: View {
     }
 
     private func addCharacter() {
-        let character = CharacterBible(name: "New Character")
+        let character = CharacterBible(name: "새 캐릭터")
         project.characters.append(character)
         selection = .character(character.id)
     }
 
     private func addLocation() {
-        let location = LocationBible(name: "New Location")
+        let location = LocationBible(name: "새 장소")
         project.locations.append(location)
         selection = .location(location.id)
     }
@@ -385,7 +396,7 @@ private struct EditorView: View {
                         ResultPlayerView(url: url, frameRate: project.frameRate, frameCount: project.shots[index].frameCount, playhead: $playhead)
                             .id(url)
                     } else if viewerMode == .result {
-                        ContentUnavailableView("No playable Take", systemImage: "film", description: Text("Render a preview, then choose Preview on a completed Take."))
+                        ContentUnavailableView("재생할 테이크 없음", systemImage: "film", description: Text("프리뷰를 렌더한 뒤 완료된 테이크를 선택하세요."))
                     } else if viewerMode == .compare,
                               let primary = selectedTakeURL(for: project.shots[index]),
                               let secondary = takeURL(comparisonTakeID, in: project.shots[index]) {
@@ -394,7 +405,7 @@ private struct EditorView: View {
                             ResultPlayerView(url: secondary, frameRate: project.frameRate, frameCount: project.shots[index].frameCount, playhead: $playhead, synchronizesPlayhead: false)
                         }
                     } else if viewerMode == .compare {
-                        ContentUnavailableView("Choose Two Takes", systemImage: "rectangle.split.2x1", description: Text("Preview one Take, then choose Compare on another."))
+                        ContentUnavailableView("테이크 두 개를 선택하세요", systemImage: "rectangle.split.2x1", description: Text("한 테이크를 미리 본 뒤 다른 테이크에서 비교를 선택하세요."))
                     } else {
                         CanvasPreview(shot: shotBinding(project.shots[index]), frame: playhead, assets: $assets, canvas: project.canvas, selectedLayerID: selectedLayerID, tool: canvasTool, showsDepth: showsDepth, isMaskEditing: isMaskEditing)
                     }
@@ -403,14 +414,14 @@ private struct EditorView: View {
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if workspace == .shot && isMaskEditing {
                             VStack(alignment: .leading, spacing: 6) {
-                                Picker("Mask Tool", selection: $canvasTool) {
-                                    Text("Keep Point").tag(CanvasTool.foreground)
-                                    Text("Remove Point").tag(CanvasTool.background)
-                                    Text("Add Brush").tag(CanvasTool.brushAdd)
-                                    Text("Erase Brush").tag(CanvasTool.brushErase)
+                                Picker("마스크 도구", selection: $canvasTool) {
+                                    Text("유지점").tag(CanvasTool.foreground)
+                                    Text("제거점").tag(CanvasTool.background)
+                                    Text("브러시 추가").tag(CanvasTool.brushAdd)
+                                    Text("브러시 지우기").tag(CanvasTool.brushErase)
                                 }.pickerStyle(.segmented)
                                 HStack {
-                                    Button("Cancel") {
+                                    Button("취소") {
                                         for layerIndex in project.shots[index].layers.indices {
                                             let id = project.shots[index].layers[layerIndex].id
                                             if let original = maskSnapshot[id] {
@@ -420,7 +431,7 @@ private struct EditorView: View {
                                         }
                                         isMaskEditing = false
                                     }
-                                    Button("Done") { isMaskEditing = false }
+                                    Button("완료") { isMaskEditing = false }
                                     Spacer()
                                 }
                             }.controlSize(.small).padding(8).background(StudioTheme.panel)
@@ -438,7 +449,7 @@ private struct EditorView: View {
         case .style:
             StyleBibleEditor(style: $project.style, assets: $assets)
         case nil:
-            ContentUnavailableView("Select a project item", systemImage: "sidebar.left")
+            ContentUnavailableView("프로젝트 항목을 선택하세요", systemImage: "sidebar.left")
         }
     }
 
@@ -491,7 +502,7 @@ private struct EditorView: View {
         let shotID = project.shots[shotIndex].id
         isRendering = true
         renderStartedAt = .now
-        renderStatus = "Rendering \(project.shots[shotIndex].name) take \(takeNumber)…"
+        renderStatus = "\(project.shots[shotIndex].name) 테이크 \(takeNumber) 렌더 중…"
         activeTask = StudioTaskProgress(title: "Rendering \(project.shots[shotIndex].name)", detail: quality == .preview ? "Creating preview Take" : "Creating final Take", startedAt: .now, expectedSeconds: quality == .preview ? 600 : 1_200)
 
         renderTask = Task {
@@ -536,7 +547,7 @@ private struct EditorView: View {
                     }
                     selectedTakeID = take.id
                     if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
-                    renderStatus = "Take \(takeNumber) complete"
+                    renderStatus = "테이크 \(takeNumber) 완료"
                 }
             } catch is CancellationError {
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
@@ -544,7 +555,7 @@ private struct EditorView: View {
                     project.shots[currentShot].takes[takeIndex].status = .failed
                     project.shots[currentShot].takes[takeIndex].notes = "Cancelled"
                 }
-                renderStatus = "Render cancelled"
+                renderStatus = "렌더 취소됨"
             } catch {
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
@@ -561,7 +572,7 @@ private struct EditorView: View {
     }
 
     private func cancelRender() {
-        renderStatus = "Cancelling render…"
+        renderStatus = "렌더 취소 중…"
         renderTask?.cancel()
     }
 
@@ -589,7 +600,7 @@ private struct EditorView: View {
 
     private func exportSequence() {
         isRendering = true
-        renderStatus = "Exporting promoted takes…"
+        renderStatus = "선택한 테이크 내보내는 중…"
         activeTask = StudioTaskProgress(title: "Exporting movie", detail: "Joining promoted Takes into the final sequence", startedAt: .now, expectedSeconds: 90)
         let snapshot = project
         renderTask = Task {
@@ -597,7 +608,7 @@ private struct EditorView: View {
                 let support = try FileManager.default.url(for: .moviesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let output = support.appending(path: "\(snapshot.name)-\(UUID().uuidString.prefix(8)).mov")
                 try await SequenceExporter().export(snapshot, to: output)
-                renderStatus = "Sequence export complete"
+                renderStatus = "시퀀스 내보내기 완료"
                 NSWorkspace.shared.activateFileViewerSelecting([output])
             } catch {
                 renderStatus = error.localizedDescription
@@ -612,7 +623,7 @@ private struct EditorView: View {
             let movies = try FileManager.default.url(for: .moviesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let output = movies.appending(path: "\(project.name)-\(UUID().uuidString.prefix(8)).srt")
             try SubtitleExporter().export(project, to: output)
-            renderStatus = "Subtitle export complete"
+            renderStatus = "자막 내보내기 완료"
             NSWorkspace.shared.activateFileViewerSelecting([output])
         } catch {
             renderStatus = error.localizedDescription
@@ -849,14 +860,18 @@ private struct LayerInspector: View {
         .controlSize(.small)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !reviewOnly {
-                Picker("Inspector", selection: $inspectorTab) {
+                Picker("인스펙터", selection: $inspectorTab) {
                     ForEach(InspectorTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).padding(8).background(StudioTheme.panel)
+                }
+                .pickerStyle(.segmented)
+                .padding(8)
+                .background(StudioTheme.panel)
+                .overlay(alignment: .bottom) { StudioTheme.prism.opacity(0.5).frame(height: 1) }
             }
         }
         .background(StudioTheme.panel)
-        .alert("Operation failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
-            Button("OK") { importError = nil }
+        .alert("작업 실패", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("확인") { importError = nil }
         } message: { Text(importError ?? "") }
         .task {
             rendererChoices = RendererChoice.installed()
@@ -871,7 +886,7 @@ private struct LayerInspector: View {
     @ViewBuilder private var shotMetadata: some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("Shot", systemImage: "film")
+                    Label("샷", systemImage: "film")
                         .font(.headline)
                     Spacer()
                     Text("\(canvas.width) × \(canvas.height) · \(Int(frameRate.value)) fps")
@@ -879,9 +894,9 @@ private struct LayerInspector: View {
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 10) {
-                    TextField("Shot Name", text: $shot.name)
+                    TextField("샷 이름", text: $shot.name)
                         .textFieldStyle(.roundedBorder)
-                    Picker("Duration", selection: Binding(
+                    Picker("길이", selection: Binding(
                         get: { Int((Double(shot.frameCount) / frameRate.value).rounded()) },
                         set: { seconds in
                             shot.resize(to: Int(Double(seconds) * frameRate.value))
@@ -892,7 +907,7 @@ private struct LayerInspector: View {
                         .labelsHidden()
                         .frame(width: 74)
                 }
-                Text("\(shot.frameCount) frames")
+                Text("\(shot.frameCount) 프레임")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
@@ -902,49 +917,49 @@ private struct LayerInspector: View {
     @ViewBuilder private var layerControls: some View {
             if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Layer Name", text: $shot.layers[index].name)
-                    Picker("Type", selection: Binding(
+                    TextField("레이어 이름", text: $shot.layers[index].name)
+                    Picker("종류", selection: Binding(
                         get: { shot.layers[index].kind },
                         set: { kind in
                             if shot.layers[index].kind != kind { shot.layers[index].bibleID = nil }
                             shot.layers[index].kind = kind
                         }
                     )) {
-                        ForEach(LayerKind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        ForEach(LayerKind.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
                     if shot.layers[index].kind == .character {
-                        Picker("Character Bible", selection: $shot.layers[index].bibleID) {
-                            Text("Unlinked").tag(UUID?.none)
+                        Picker("캐릭터 바이블", selection: $shot.layers[index].bibleID) {
+                            Text("연결 안 됨").tag(UUID?.none)
                             ForEach(characters) { Text($0.name).tag(Optional($0.id)) }
                         }
                     } else if shot.layers[index].kind == .background {
-                        Picker("Location Bible", selection: $shot.layers[index].bibleID) {
-                            Text("Unlinked").tag(UUID?.none)
+                        Picker("장소 바이블", selection: $shot.layers[index].bibleID) {
+                            Text("연결 안 됨").tag(UUID?.none)
                             ForEach(locations) { Text($0.name).tag(Optional($0.id)) }
                         }
                     }
-                    Picker("Protection", selection: $shot.layers[index].lockPolicy) {
+                    Picker("보호", selection: $shot.layers[index].lockPolicy) {
                         ForEach(LockPolicy.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
-                    Toggle("Visible", isOn: $shot.layers[index].isVisible)
+                    Toggle("표시", isOn: $shot.layers[index].isVisible)
                 }
                 .padding(12)
                 .onChange(of: shot.layers[index].bibleID) { _, _ in synchronizeReferenceDefaults() }
             } else {
-                ContentUnavailableView("Select a Layer", systemImage: "square.3.layers.3d", description: Text("Choose a layer in the left sidebar to edit its properties."))
+                ContentUnavailableView("레이어를 선택하세요", systemImage: "square.3.layers.3d", description: Text("왼쪽 사이드바에서 편집할 레이어를 선택하세요."))
             }
             if let selectedLayerID {
                 LayerTransformEditor(shot: $shot, layerID: selectedLayerID, frame: playhead)
                     .id("\(selectedLayerID)-\(playhead)")
-                DisclosureGroup("Mask and Depth") {
-                Button("Edit Mask", systemImage: "paintbrush", action: editMask)
+                DisclosureGroup("마스크와 깊이") {
+                Button("마스크 편집", systemImage: "paintbrush", action: editMask)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))]) {
-                    Button("Segment", systemImage: "wand.and.stars") { segment(layerID: selectedLayerID) }
+                    Button("영역 분리", systemImage: "wand.and.stars") { segment(layerID: selectedLayerID) }
                         .disabled(isSegmenting || shot.layers.first(where: { $0.id == selectedLayerID })?.maskPoints.isEmpty != false)
-                    Button("Clear Points") {
+                    Button("점 지우기") {
                         if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) { shot.layers[index].maskPoints = [] }
                     }
-                    Button("Generate Depth", systemImage: "square.3.layers.3d.down.right") { generateDepth(layerID: selectedLayerID) }
+                    Button("깊이 생성", systemImage: "square.3.layers.3d.down.right") { generateDepth(layerID: selectedLayerID) }
                         .disabled(isProcessingDepth || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil)
                     if isSegmenting { ProgressView().controlSize(.small) }
                     if isProcessingDepth { ProgressView().controlSize(.small) }
@@ -952,10 +967,10 @@ private struct LayerInspector: View {
                 .padding(.horizontal, 8)
                 if shot.layers.first(where: { $0.id == selectedLayerID })?.depth != nil {
                     HStack {
-                        Label("Depth map ready", systemImage: "checkmark.circle.fill")
+                        Label("깊이 맵 준비됨", systemImage: "checkmark.circle.fill")
                             .font(.caption).foregroundStyle(.green)
-                        Button("Show Overlay", action: toggleDepth)
-                        Button("Delete Depth", systemImage: "trash", role: .destructive) { deleteDepth(layerID: selectedLayerID) }
+                        Button("오버레이 보기", action: toggleDepth)
+                        Button("깊이 삭제", systemImage: "trash", role: .destructive) { deleteDepth(layerID: selectedLayerID) }
                     }
                     .padding(.horizontal, 8)
                 }
@@ -976,9 +991,9 @@ private struct LayerInspector: View {
                     }
                     .padding(.horizontal, 8)
                 }
-                DisclosureGroup("AI Image Edit") {
+                DisclosureGroup("AI 이미지 편집") {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Describe the new shot image", text: $editPrompt, axis: .vertical)
+                    TextField("새 샷 이미지를 설명하세요", text: $editPrompt, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(2...5)
                     Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
@@ -1028,8 +1043,8 @@ private struct LayerInspector: View {
                             .font(.caption)
                             .foregroundStyle(highFidelityQwenReady ? .green : .orange)
                     }
-                    Button("Generate Variation", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
-                        .buttonStyle(.borderedProminent)
+                    Button("변형 이미지 생성", systemImage: "wand.and.stars") { editWithQwen(layerID: selectedLayerID) }
+                        .buttonStyle(PrismProminentButtonStyle())
                         .disabled(isAIEditing || editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shot.layers.first(where: { $0.id == selectedLayerID })?.source == nil || (editSteps >= 30 && !highFidelityQwenReady))
                     if isAIEditing { ProgressView().controlSize(.small) }
                 }
@@ -1042,16 +1057,16 @@ private struct LayerInspector: View {
     @ViewBuilder private var motionControls: some View {
             MotionDirectionEditor(shot: $shot)
             HStack {
-                Picker("Generation Quality", selection: $shot.motionQuality) {
-                    Text("Fast").tag(VideoGenerationQuality.fast)
-                    Text("Balanced").tag(VideoGenerationQuality.balanced)
-                    Text("High").tag(VideoGenerationQuality.high)
+                Picker("생성 품질", selection: $shot.motionQuality) {
+                    Text("빠르게").tag(VideoGenerationQuality.fast)
+                    Text("균형").tag(VideoGenerationQuality.balanced)
+                    Text("고품질").tag(VideoGenerationQuality.high)
                 }
                 .pickerStyle(.segmented)
-                TextField("Seed", value: $shot.motionSeed, format: .number)
+                TextField("시드", value: $shot.motionSeed, format: .number)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
-                Button("Random Seed", systemImage: "dice") {
+                Button("무작위 시드", systemImage: "dice") {
                     shot.motionSeed = Int.random(in: 0...Int(Int32.max))
                 }
                 .labelStyle(.iconOnly)
@@ -1068,7 +1083,7 @@ private struct LayerInspector: View {
     }
 
     @ViewBuilder private var audioControls: some View {
-Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
+Button("오디오 가져오기", systemImage: "waveform.badge.plus") { importAudio() }
             AudioClipEditor(shot: $shot)
             Divider()
             DialogueEditor(shot: $shot, characters: characters, frame: playhead)
@@ -1077,9 +1092,9 @@ Button("Import Audio", systemImage: "waveform.badge.plus") { importAudio() }
 
     @ViewBuilder private var generationControls: some View {
 MotionDirectionEditor(shot: $shot)
-DisclosureGroup("Engine / Advanced") {
-            Picker("Renderer", selection: $shot.preferredRendererID) {
-                Text("Automatic").tag(String?.none)
+DisclosureGroup("엔진 / 고급 설정") {
+            Picker("렌더러", selection: $shot.preferredRendererID) {
+                Text("자동").tag(String?.none)
                 ForEach(rendererChoices) { choice in
                     Text(choice.name).tag(Optional(choice.id))
                 }
@@ -1087,32 +1102,32 @@ DisclosureGroup("Engine / Advanced") {
             .pickerStyle(.menu)
             .padding(8)
 }
-                GroupBox("Render Workflow") {
+                GroupBox("렌더 작업") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("1. Create Preview  →  2. Review motion  →  3. Create Final")
+                        Text("1. 프리뷰 생성  →  2. 움직임 검토  →  3. 최종본 생성")
                             .font(.caption).foregroundStyle(.secondary)
-                        Picker("Quality Check", selection: $shot.qualityStandard) {
+                        Picker("품질 검사", selection: $shot.qualityStandard) {
                             ForEach(TakeQualityStandard.allCases, id: \.self) { standard in
                                 Text(standard.displayName).tag(standard)
                             }
                         }
-                        Label("Quality checks are advisory. They never block Review, Final render, selection, or export.", systemImage: "info.circle")
+                        Label("품질 검사는 참고용이며 검토, 최종 렌더, 선택 또는 내보내기를 막지 않습니다.", systemImage: "info.circle")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("Final motion is generated at up to 1024 px on the long edge, then fitted to the 1080p project canvas.")
+                        Text("최종 영상은 긴 변 기준 최대 1024px로 생성한 뒤 1080p 프로젝트 화면에 맞춥니다.")
                             .font(.caption).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 5) {
-                            readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
-                            readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
-                            readinessRow("Video renderer", ready: selectedRendererSupportsMotion, detail: selectedRendererSupportsMotion ? "Motion generation ready" : "Choose Automatic or a motion renderer")
-                            readinessRow("Identity lock", ready: hasIdentityReference, detail: hasIdentityReference ? "Approved reference linked" : "Recommended before Final")
-                            readinessRow("Style lock", ready: resolvedStyleReference != nil, detail: resolvedStyleReference != nil ? "Approved look linked" : "Add an approved production frame")
+                            readinessRow("원본 이미지", ready: hasVisibleSource, detail: hasVisibleSource ? "준비됨" : "샷 이미지를 가져오거나 생성하세요")
+                            readinessRow("움직임 지시", ready: hasMotionDirection, detail: hasMotionDirection ? "준비됨" : "모션 탭에서 움직임을 설명하세요")
+                            readinessRow("영상 렌더러", ready: selectedRendererSupportsMotion, detail: selectedRendererSupportsMotion ? "모션 생성 준비됨" : "자동 또는 모션 렌더러를 선택하세요")
+                            readinessRow("인물 고정", ready: hasIdentityReference, detail: hasIdentityReference ? "승인된 레퍼런스 연결됨" : "최종 생성 전에 권장")
+                            readinessRow("작화 고정", ready: resolvedStyleReference != nil, detail: resolvedStyleReference != nil ? "승인된 작화 연결됨" : "승인된 작화 레퍼런스를 추가하세요")
                         }
                         .padding(9)
                         .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
                         HStack {
-                            Button("Create Preview", systemImage: "play.rectangle", action: renderPreview)
-                                .buttonStyle(.borderedProminent)
-                            Button("Create Final", systemImage: "film", action: renderFinal)
+                            Button("프리뷰 생성", systemImage: "play.rectangle", action: renderPreview)
+                                .buttonStyle(PrismProminentButtonStyle())
+                            Button("최종본 생성", systemImage: "film", action: renderFinal)
                             Spacer()
                         }
                         .disabled(isRendering || !canGenerateMotion)
@@ -1124,20 +1139,20 @@ DisclosureGroup("Engine / Advanced") {
 
     @ViewBuilder private var reviewControls: some View {
                         HStack {
-                            Text("Partial Retake").font(.caption.weight(.semibold))
+                            Text("부분 재생성").font(.caption.weight(.semibold))
                             Stepper("From F\(retakeStartFrame + 1)", value: $retakeStartFrame, in: 0...max(shot.frameCount - 1, 0))
                                 .onChange(of: retakeStartFrame) { retakeEndFrame = max(retakeEndFrame, retakeStartFrame) }
                             Stepper("To F\(min(retakeEndFrame, shot.frameCount - 1) + 1)", value: $retakeEndFrame, in: retakeStartFrame...max(shot.frameCount - 1, retakeStartFrame))
-                            Button("Use Playhead") {
+                            Button("재생 헤드 사용") {
                                 retakeStartFrame = playhead
                                 retakeEndFrame = min(playhead + max(Int(frameRate.value * 2) - 1, 0), shot.frameCount - 1)
                             }
                             .controlSize(.small)
                         }
-                Label("Rendered Takes", systemImage: "film.stack")
+                Label("렌더된 테이크", systemImage: "film.stack")
                     .font(.headline).padding(.horizontal, 8)
                 if shot.takes.isEmpty {
-                    ContentUnavailableView("No Takes Yet", systemImage: "film", description: Text("Render a preview to create the first Take."))
+                    ContentUnavailableView("아직 테이크가 없습니다", systemImage: "film", description: Text("프리뷰를 렌더해 첫 테이크를 만드세요."))
                         .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
                     LazyVStack(spacing: 8) {
@@ -2267,18 +2282,18 @@ private struct CameraKeyframeEditor: View {
     @State private var interpolation = Interpolation.easeInOut
 
     var body: some View {
-        GroupBox("Camera • F\(frame + 1)") {
+        GroupBox("카메라 • F\(frame + 1)") {
             VStack(alignment: .leading, spacing: 10) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
-                    cameraField("Pan X", $x)
-                    cameraField("Pan Y", $y)
-                    cameraField("Zoom", $zoom)
-                    cameraField("Rotation", $rotation)
+                    cameraField("가로 이동", $x)
+                    cameraField("세로 이동", $y)
+                    cameraField("확대", $zoom)
+                    cameraField("회전", $rotation)
                 }
                 HStack {
                     interpolationPicker
-                    Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleteKeyframe() }
+                    Button("카메라 키프레임 설정", systemImage: "camera.aperture") { setKeyframe() }
+                    Button("삭제", systemImage: "trash", role: .destructive) { deleteKeyframe() }
                         .disabled(!hasKeyframe)
                 }
             }
@@ -2314,7 +2329,7 @@ private struct CameraKeyframeEditor: View {
     private var hasKeyframe: Bool { shot.tracks.first { $0.target == .camera }?.keyframes.contains { $0.frame == frame } == true }
 
     private var interpolationPicker: some View {
-        Picker("Interpolation", selection: $interpolation) {
+        Picker("보간", selection: $interpolation) {
             ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
         }.labelsHidden().frame(width: 90)
     }
@@ -2357,21 +2372,21 @@ private struct LayerTransformEditor: View {
     @State private var interpolation = Interpolation.easeInOut
 
     var body: some View {
-        GroupBox("Transform • F\(frame + 1)") {
+        GroupBox("변형 • F\(frame + 1)") {
             VStack(alignment: .leading, spacing: 10) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
                     numberField("X", $x)
                     numberField("Y", $y)
-                    numberField("Scale", $scale)
-                    numberField("Rotation", $rotation)
-                    numberField("Opacity", $opacity)
+                    numberField("크기", $scale)
+                    numberField("회전", $rotation)
+                    numberField("불투명도", $opacity)
                 }
                 HStack {
-                    Picker("Interpolation", selection: $interpolation) {
+                    Picker("보간", selection: $interpolation) {
                         ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
-                    Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleteKeyframe() }
+                    Button("키프레임 설정", systemImage: "diamond.fill") { setKeyframe() }
+                    Button("삭제", systemImage: "trash", role: .destructive) { deleteKeyframe() }
                         .disabled(!hasKeyframe)
                 }
             }
@@ -2416,9 +2431,9 @@ private struct LayerTransformEditor: View {
     }
 }
 
-private extension Interpolation {
+extension Interpolation {
     var label: String {
-        switch self { case .hold: "Hold"; case .linear: "Linear"; case .easeInOut: "Ease" }
+        switch self { case .hold: "유지"; case .linear: "선형"; case .easeInOut: "부드럽게" }
     }
 }
 
