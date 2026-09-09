@@ -14,19 +14,36 @@ public enum ProjectStoreError: LocalizedError {
     }
 }
 
+public final class ProjectMediaSession: @unchecked Sendable {
+    public let directory: URL
+
+    public init(directory: URL = FileManager.default.temporaryDirectory.appending(path: "RSSMedia-\(UUID())", directoryHint: .isDirectory)) throws {
+        self.directory = directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
 public struct ProjectArchive: Sendable {
     public var project: RSSProject
     public var assets: [String: Data]
+    public var mediaSession: ProjectMediaSession?
 
     public init(project: RSSProject, assets: [String: Data] = [:]) {
         self.project = project
         self.assets = assets
+        mediaSession = nil
     }
 
     public init(fileWrapper: FileWrapper) throws {
+        mediaSession = nil
         if fileWrapper.isRegularFile, let data = fileWrapper.regularFileContents {
             project = try ProjectStore().decode(data)
             assets = [:]
+            try validateAssets()
             return
         }
         guard let children = fileWrapper.fileWrappers,
@@ -35,10 +52,10 @@ public struct ProjectArchive: Sendable {
             throw ProjectStoreError.missingProjectFile
         }
         project = try ProjectStore().decode(projectData)
-        // Materialize embedded media into a private cache; document copies never
-        // delete these files. Saving packages the media again, without absolute paths.
         let media = children["Takes"]?.fileWrappers ?? [:]
-        let cache = FileManager.default.temporaryDirectory.appending(path: "RSSMedia-\(UUID())", directoryHint: .isDirectory)
+        let session = try ProjectMediaSession()
+        mediaSession = session
+        let cache = session.directory
         for s in project.shots.indices {
             for t in project.shots[s].takes.indices {
                 if project.shots[s].takes[t].status == .rendering || project.shots[s].takes[t].status == .queued {
@@ -48,7 +65,6 @@ public struct ProjectArchive: Sendable {
                 guard let path = project.shots[s].takes[t].outputRelativePath, path.hasPrefix("Takes/") else { continue }
                 let name = URL(filePath: path).lastPathComponent
                 guard path == "Takes/\(name)", let file = media[name], file.isRegularFile else { throw ProjectStoreError.missingAsset(path) }
-                try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
                 let url = cache.appending(path: name)
                 try file.write(to: url, options: .atomic, originalContentsURL: nil)
                 project.shots[s].takes[t].outputRelativePath = url.path
@@ -68,15 +84,9 @@ public struct ProjectArchive: Sendable {
             for t in storedProject.shots[s].takes.indices {
                 let take = storedProject.shots[s].takes[t]
                 guard let path = take.outputRelativePath else { continue }
-                guard FileManager.default.fileExists(atPath: path) else {
-                    storedProject.shots[s].takes[t].status = .failed
-                    storedProject.shots[s].takes[t].isPromoted = false
-                    storedProject.shots[s].takes[t].outputRelativePath = nil
-                    storedProject.shots[s].takes[t].notes += "\nMissing media when saving: \(path). Regenerate this Take."
-                    continue
-                }
+                guard FileManager.default.fileExists(atPath: path) else { throw ProjectStoreError.missingAsset(path) }
                 let url = URL(filePath: path)
-                let name = "\(take.id).\(url.pathExtension.isEmpty ? "mov" : url.pathExtension)"
+                let name = "\(storedProject.shots[s].id)-\(take.id).\(url.pathExtension.isEmpty ? "mov" : url.pathExtension)"
                 let wrapper = try FileWrapper(url: url, options: .immediate)
                 guard wrapper.isRegularFile else { throw ProjectStoreError.missingAsset(path) }
                 wrapper.preferredFilename = name
@@ -121,6 +131,7 @@ public struct ProjectArchive: Sendable {
             references += shot.layers.compactMap(\.imageEditRecipe?.reference)
             references += shot.layers.compactMap(\.imageEditRecipe?.source)
             references += shot.layers.compactMap(\.imageEditRecipe?.styleReference)
+            references += shot.layers.compactMap(\.imageEditRecipe?.secondaryReference)
             references += shot.xSheet.exposures.compactMap(\.drawing)
             references += shot.audioClips.map(\.source)
             for plan in shot.takes.compactMap(\.renderPlan) {

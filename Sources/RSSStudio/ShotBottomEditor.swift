@@ -36,7 +36,11 @@ struct ShotBottomEditor: View {
             case .curves: TrackCurveEditor(shot: $shot, playhead: $playhead)
             }
         }.background(StudioTheme.panel)
-        .background(GeometryReader { proxy in Color.clear.onAppear { availableWidth = proxy.size.width }.onChange(of: proxy.size.width) { availableWidth = proxy.size.width } })
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { availableWidth = max(0, proxy.size.width) }
+                .onChange(of: proxy.size.width) { availableWidth = max(0, proxy.size.width) }
+        })
     }
 
     private var timeline: some View {
@@ -92,6 +96,7 @@ private struct TrackCurveEditor: View {
             if let track {
                 HStack {
                     Picker("Track", selection: $trackID) {
+                        Text("Select Track").tag(UUID?.none)
                         ForEach(shot.tracks) { Text($0.name).tag(Optional($0.id)) }
                     }
                     Picker("Property", selection: $property) { ForEach(properties, id: \.self) { Text($0).tag($0) } }

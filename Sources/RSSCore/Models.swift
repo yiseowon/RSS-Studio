@@ -239,6 +239,7 @@ public struct ImageEditRecipe: Codable, Hashable, Sendable {
     public var guidance: Double
     public var seed: Int
     public var reference: AssetReference?
+    public var secondaryReference: AssetReference?
     public var source: AssetReference?
     public var styleReference: AssetReference?
     public var composedPrompt: String?
@@ -253,6 +254,7 @@ public struct ImageEditRecipe: Codable, Hashable, Sendable {
         self.guidance = guidance
         self.seed = seed
         self.reference = reference
+        self.secondaryReference = nil
     }
 }
 
@@ -269,8 +271,11 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
     public var maskPoints: [MaskPoint]
     public var approval: ReferenceApproval?
     public var imageEditRecipe: ImageEditRecipe?
+    /// The CharacterBible or LocationBible represented by this layer. The layer kind
+    /// determines which collection owns the identifier.
+    public var bibleID: UUID?
 
-    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil, imageEditRecipe: ImageEditRecipe? = nil) {
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil, imageEditRecipe: ImageEditRecipe? = nil, bibleID: UUID? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -283,9 +288,10 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         self.maskPoints = maskPoints
         self.approval = approval
         self.imageEditRecipe = imageEditRecipe
+        self.bibleID = bibleID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval, imageEditRecipe }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval, imageEditRecipe, bibleID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -301,6 +307,7 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         maskPoints = try values.decodeIfPresent([MaskPoint].self, forKey: .maskPoints) ?? []
         approval = try values.decodeIfPresent(ReferenceApproval.self, forKey: .approval)
         imageEditRecipe = try values.decodeIfPresent(ImageEditRecipe.self, forKey: .imageEditRecipe)
+        bibleID = try values.decodeIfPresent(UUID.self, forKey: .bibleID)
     }
 }
 
@@ -664,6 +671,10 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
         for index in takes.indices { takes[index].isPromoted = takes[index].id == id }
     }
 
+    public var exportablePromotedTake: Take? {
+        takes.first { $0.isPromoted && $0.status == .completed && $0.outputRelativePath != nil }
+    }
+
     public func duplicated(name: String? = nil) -> Shot {
         let layerIDs = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, UUID()) })
         var copiedLayers = layers
@@ -873,6 +884,7 @@ public extension RSSProject {
             guard Set(ids).count == ids.count else { throw ProjectValidationError.invalidData("Duplicate object identifiers in project.") }
         }
         try unique(shots.map(\.id)); try unique(characters.map(\.id)); try unique(locations.map(\.id))
+        try unique(shots.flatMap { $0.takes.map(\.id) })
         for shot in shots {
             try unique(shot.layers.map(\.id)); try unique(shot.tracks.map(\.id)); try unique(shot.takes.map(\.id))
             try unique(shot.audioClips.map(\.id)); try unique(shot.dialogueCues.map(\.id))
@@ -887,14 +899,35 @@ public extension RSSProject {
                 throw ProjectValidationError.invalidShotDuration(shot: shot.name, seconds: seconds)
             }
             let layerIDs = Set(shot.layers.map(\.id))
+            let characterIDs = Set(characters.map(\.id))
+            let locationIDs = Set(locations.map(\.id))
+            guard shot.layers.allSatisfy({ layer in
+                guard let bibleID = layer.bibleID else { return true }
+                switch layer.kind {
+                case .character: return characterIDs.contains(bibleID)
+                case .background: return locationIDs.contains(bibleID)
+                case .prop, .effect, .adjustment: return false
+                }
+            }) else {
+                throw ProjectValidationError.invalidData("A layer in \(shot.name) has an invalid Character or Location Bible link.")
+            }
             guard shot.takes.filter(\.isPromoted).count <= 1 else {
                 throw ProjectValidationError.multiplePromotedTakes(shot: shot.name)
+            }
+            let takeIDs = Set(shot.takes.map(\.id))
+            guard shot.takes.allSatisfy({ take in
+                take.number > 0
+                    && (!take.isPromoted || (take.status == .completed && take.outputRelativePath != nil))
+                    && (take.parentTakeID == nil || (take.parentTakeID != take.id && takeIDs.contains(take.parentTakeID!)))
+                    && (take.patchedRange == nil || (take.patchedRange!.start >= 0 && take.patchedRange!.end < shot.frameCount))
+                    && (take.renderPlan == nil || (take.renderPlan!.projectID == id && take.renderPlan!.shotID == shot.id))
+            }), Set(shot.takes.map(\.number)).count == shot.takes.count else {
+                throw ProjectValidationError.invalidData("Invalid Take state or lineage in \(shot.name).")
             }
             guard shot.audioClips.allSatisfy({ $0.startFrame >= 0 && $0.startFrame <= shot.frameCount && $0.frameCount > 0 && $0.frameCount <= shot.frameCount - $0.startFrame }) else {
                 throw ProjectValidationError.invalidAudioClip(shot: shot.name)
             }
             let audioIDs = Set(shot.audioClips.map(\.id))
-            let characterIDs = Set(characters.map(\.id))
             guard shot.dialogueCues.allSatisfy({ cue in
                 cue.startFrame >= 0 && cue.startFrame <= cue.endFrame && cue.endFrame < shot.frameCount
                     && (cue.audioClipID == nil || audioIDs.contains(cue.audioClipID!))

@@ -31,9 +31,10 @@ public struct LayerRenderInstruction: Codable, Hashable, Sendable, Identifiable 
     public var source: AssetReference?
     public var mask: AssetReference?
     public var depth: AssetReference?
+    public var bibleID: UUID?
 
     public var layer: Layer {
-        Layer(id: layerID, name: layerName, kind: kind, source: source, lockPolicy: lockPolicy, opacity: opacity, mask: mask, depth: depth)
+        Layer(id: layerID, name: layerName, kind: kind, source: source, lockPolicy: lockPolicy, opacity: opacity, mask: mask, depth: depth, bibleID: bibleID)
     }
 }
 
@@ -66,6 +67,16 @@ public struct RenderPlanCompiler: Sendable {
         guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
             throw RenderError.shotNotFound(request.shotID)
         }
+        let visibleLayers = shot.layers.filter(\.isVisible)
+        let instructions = visibleLayers.map { layer in
+            let bibleID = resolvedBibleID(for: layer, in: request.project)
+            return LayerRenderInstruction(layerID: layer.id, layerName: layer.name, kind: layer.kind, lockPolicy: layer.lockPolicy, opacity: layer.opacity, mode: mode(for: layer.lockPolicy), source: layer.source, mask: layer.mask, depth: layer.depth, bibleID: bibleID)
+        }
+        let characterIDs = Set(instructions.filter { $0.kind == .character }.compactMap(\.bibleID))
+            .union(shot.dialogueCues.compactMap(\.characterID))
+        let hasUnboundCharacter = instructions.contains { $0.kind == .character && $0.bibleID == nil }
+        let locationIDs = Set(instructions.filter { $0.kind == .background }.compactMap(\.bibleID))
+        let hasUnboundLocation = instructions.contains { $0.kind == .background && $0.bibleID == nil }
         return RenderPlan(
             projectID: request.project.id,
             shotID: shot.id,
@@ -73,9 +84,7 @@ public struct RenderPlanCompiler: Sendable {
             canvas: request.project.canvas,
             frameRate: request.project.frameRate,
             frameCount: shot.frameCount,
-            layers: shot.layers.filter(\.isVisible).map {
-                LayerRenderInstruction(layerID: $0.id, layerName: $0.name, kind: $0.kind, lockPolicy: $0.lockPolicy, opacity: $0.opacity, mode: mode(for: $0.lockPolicy), source: $0.source, mask: $0.mask, depth: $0.depth)
-            },
+            layers: instructions,
             tracks: shot.tracks,
             xSheet: shot.xSheet,
             constraints: shot.constraints,
@@ -85,10 +94,24 @@ public struct RenderPlanCompiler: Sendable {
             motionSeed: shot.motionSeed,
             motionQuality: shot.motionQuality,
             performanceBeats: shot.performanceBeats,
-            characters: request.project.characters,
-            locations: request.project.locations,
+            characters: hasUnboundCharacter ? request.project.characters : request.project.characters.filter { characterIDs.contains($0.id) },
+            locations: hasUnboundLocation ? request.project.locations : request.project.locations.filter { locationIDs.contains($0.id) },
             style: request.project.style
         )
+    }
+
+    private func resolvedBibleID(for layer: Layer, in project: RSSProject) -> UUID? {
+        if let bibleID = layer.bibleID { return bibleID }
+        switch layer.kind {
+        case .character:
+            let matches = project.characters.filter { $0.name.caseInsensitiveCompare(layer.name) == .orderedSame }
+            return matches.count == 1 ? matches[0].id : nil
+        case .background:
+            let matches = project.locations.filter { $0.name.caseInsensitiveCompare(layer.name) == .orderedSame }
+            return matches.count == 1 ? matches[0].id : nil
+        case .prop, .effect, .adjustment:
+            return nil
+        }
     }
 
     private func mode(for policy: LockPolicy) -> LayerRenderMode {
@@ -216,20 +239,24 @@ public actor RenderRouter {
         guard let shot = request.project.shots.first(where: { $0.id == request.shotID }) else {
             throw RenderError.shotNotFound(request.shotID)
         }
+        var required: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
+        if !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            required.insert(.videoGeneration)
+        }
         if let preferred = shot.preferredRendererID {
             guard let renderer = renderers[preferred] else { throw RenderError.rendererNotFound(preferred) }
+            guard renderer.capabilities.isSuperset(of: required) else {
+                let names = required.subtracting(renderer.capabilities).map(\.rawValue).sorted().joined(separator: ", ")
+                throw RenderError.unsupportedRequest("The selected renderer does not support: \(names).")
+            }
             if await renderer.canRender(request) { return renderer }
             throw RenderError.unsupportedRequest("The selected renderer cannot process this shot. Check its inputs and installation.")
-        }
-        var guidance: Set<RendererCapability> = shot.layers.contains { $0.depth != nil } ? [.depth] : []
-        if !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guidance.insert(.videoGeneration)
         }
         var best: (renderer: any ShotRenderer, score: Int)?
         for id in registrationOrder {
             guard let renderer = renderers[id], await renderer.canRender(request) else { continue }
-            if guidance.contains(.videoGeneration), !renderer.capabilities.contains(.videoGeneration) { continue }
-            let score = renderer.capabilities.intersection(guidance).count
+            guard renderer.capabilities.isSuperset(of: required) else { continue }
+            let score = renderer.capabilities.intersection(required).count
             if best == nil || score > best!.score { best = (renderer, score) }
         }
         if let best { return best.renderer }

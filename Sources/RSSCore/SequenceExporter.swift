@@ -35,7 +35,7 @@ public struct SequenceExporter: Sendable {
 
         for shot in project.shots {
             try Task.checkCancellation()
-            guard let take = shot.takes.first(where: { $0.isPromoted && $0.status == .completed }) else {
+            guard let take = shot.exportablePromotedTake else {
                 throw SequenceExportError.missingPromotedTake(shot.name)
             }
             guard let path = take.outputRelativePath else { throw SequenceExportError.missingOutput(shot.name) }

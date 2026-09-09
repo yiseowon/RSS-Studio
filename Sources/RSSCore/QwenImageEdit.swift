@@ -186,16 +186,25 @@ public struct QwenImageEditRuntime: Equatable, Sendable {
     public func processor() throws -> QwenImageEditMLXProcessor {
         var missing: [String] = []
         if !isRuntimeReady { missing.append("MLX-Gen runtime") }
-        if !isModelReady { missing.append("Qwen Image Edit 2511 4-bit model") }
+        if !isModelReady {
+            let precision = modelID == Self.highFidelityModel ? "8-bit" : "4-bit"
+            missing.append("Qwen Image Edit 2511 \(precision) model")
+        }
         guard missing.isEmpty else { throw BackendRuntimeError.incomplete("Qwen Image Edit 2511 MLX", missing) }
         return QwenImageEditMLXProcessor(executableURL: executableURL, model: modelID)
     }
 
     public static func resolve(model: String = Self.model, environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
         let home = FileManager.default.homeDirectoryForCurrentUser
+        let installedExecutable = home.appending(path: ".local/bin/mlxgen")
+        let developmentExecutable = developmentRoot?.appending(path: ".venv/bin/mlxgen")
+        let fallbackExecutable = FileManager.default.isExecutableFile(atPath: installedExecutable.path)
+            ? installedExecutable
+            : developmentExecutable.flatMap {
+                FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil
+            } ?? installedExecutable
         let executable = environment["RSS_QWEN_EDIT_EXECUTABLE"].map { URL(filePath: $0) }
-            ?? developmentRoot?.appending(path: ".venv/bin/mlxgen")
-            ?? home.appending(path: ".local/bin/mlxgen")
+            ?? fallbackExecutable
         let cache = environment["HF_HOME"].map { URL(filePath: $0).appending(path: "hub") }
             ?? home.appending(path: ".cache/huggingface/hub")
         return Self(executableURL: executable, cacheURL: cache, model: model)

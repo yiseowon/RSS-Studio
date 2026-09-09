@@ -111,6 +111,8 @@ private struct EditorView: View {
 
     var body: some View {
         GeometryReader { geometry in
+        let availableWidth = max(0, geometry.size.width)
+        let availableHeight = max(0, geometry.size.height)
         VStack(spacing: 0) {
             StudioWorkspaceBar(
                 projectName: project.name,
@@ -122,13 +124,13 @@ private struct EditorView: View {
             )
             Divider().frame(height: 1)
             workspaceContent
-                .frame(width: geometry.size.width, height: max(0, geometry.size.height - 72), alignment: .topLeading)
+                .frame(width: availableWidth, height: max(0, availableHeight - 72), alignment: .topLeading)
                 .clipped()
                 .disabled(activeTask != nil && workspace != .review)
             Divider().frame(height: 1)
             StudioStatusBar(activeTask: activeTask, status: renderStatus, cancel: { renderTask?.cancel() })
         }
-        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        .frame(width: availableWidth, height: availableHeight, alignment: .top)
         }
         .frame(minWidth: 1200, maxWidth: .infinity, minHeight: 760, maxHeight: .infinity, alignment: .top)
         .tint(StudioTheme.accent)
@@ -143,6 +145,10 @@ private struct EditorView: View {
             }
         }
         .onAppear { selection = selection ?? project.shots.first.map { .shot($0.id) } }
+        .onDisappear {
+            renderTask?.cancel()
+            renderTask = nil
+        }
         .onChange(of: selection) {
             isPlaying = false
             isMaskEditing = false
@@ -211,8 +217,9 @@ private struct EditorView: View {
         HSplitView {
             VStack(spacing: 0) {
                 Picker("Shot", selection: $selection) {
+                    Text("Select Shot").tag(SidebarSelection?.none)
                     ForEach(project.shots) { shot in
-                        Text(shot.name).tag(SidebarSelection.shot(shot.id))
+                        Text(shot.name).tag(Optional(SidebarSelection.shot(shot.id)))
                     }
                 }.padding(10)
                 Divider()
@@ -259,7 +266,7 @@ private struct EditorView: View {
         
             Group {
                 if let index = selectedShotIndex {
-                    LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, editMask: beginMaskEditing, toggleDepth: { showsDepth.toggle() })
+                    LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, locations: project.locations, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, editMask: beginMaskEditing, toggleDepth: { showsDepth.toggle() })
                 } else {
                     ContentUnavailableView("Select a shot", systemImage: "film")
                 }
@@ -277,7 +284,7 @@ private struct EditorView: View {
                 .frame(minWidth: 480, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
         
             if let index = selectedShotIndex {
-                LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, reviewOnly: true)
+                LayerInspector(shot: shotBinding(project.shots[index]), assets: $assets, selectedLayerID: $selectedLayerID, playhead: $playhead, selectedTakeID: $selectedTakeID, comparisonTakeID: $comparisonTakeID, viewerMode: $viewerMode, taskProgress: $activeTask, operationTask: $renderTask, style: $project.style, frameRate: project.frameRate, canvas: project.canvas, characters: project.characters, locations: project.locations, isRendering: isRendering, renderPreview: { render(.preview) }, renderFinal: { render(.final) }, reviewOnly: true)
                     .disabled(activeTask != nil)
                     .frame(minWidth: 330, idealWidth: 380, maxWidth: 500, maxHeight: .infinity)
             }
@@ -465,7 +472,11 @@ private struct EditorView: View {
 
     private func deleteShot(_ id: UUID) {
         guard project.shots.count > 1, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        let media = Set(project.shots[index].takes.compactMap(\.outputRelativePath))
         project.shots.remove(at: index)
+        for path in media where !project.shots.contains(where: { shot in shot.takes.contains(where: { $0.outputRelativePath == path }) }) {
+            removeOwnedTakeFile(at: path)
+        }
         selection = .shot(project.shots[min(index, project.shots.count - 1)].id)
         selectedLayerID = nil
         playhead = 0
@@ -509,19 +520,20 @@ private struct EditorView: View {
                 }
                 let result = try await ShotEngine(router: router).render(request)
                 activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
-                let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
                 let identitySource = requestProject.shots[shotIndex].layers.first(where: { $0.isVisible && $0.source != nil })?.source.flatMap { request.data(for: $0) }
-                var identity: VisualIdentityReport?
-                if let identitySource, isPlayableMovie(result.outputURL.path) {
-                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: identitySource, videoURL: result.outputURL)
-                }
+                let diagnostics = isPlayableMovie(result.outputURL.path)
+                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySource: identitySource)
+                    : TakeDiagnostics()
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
                     project.shots[currentShot].takes[takeIndex].rendererID = result.rendererID
                     project.shots[currentShot].takes[takeIndex].status = .completed
                     project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
-                    project.shots[currentShot].takes[takeIndex].qualityReport = report
-                    project.shots[currentShot].takes[takeIndex].identityReport = identity
+                    project.shots[currentShot].takes[takeIndex].qualityReport = diagnostics.quality
+                    project.shots[currentShot].takes[takeIndex].identityReport = diagnostics.identity
+                    if !diagnostics.warnings.isEmpty {
+                        project.shots[currentShot].takes[takeIndex].notes += "\nDiagnostics unavailable: \(diagnostics.warnings.joined(separator: "; "))"
+                    }
                     selectedTakeID = take.id
                     if isPlayableMovie(result.outputURL.path) { viewerMode = .result }
                     renderStatus = "Take \(takeNumber) complete"
@@ -700,7 +712,7 @@ private struct DeliverWorkspace: View {
             HStack(alignment: .top, spacing: 16) {
                 deliverCard("Export Check", icon: "checklist") {
                     readiness("Shots prepared", ready: !project.shots.isEmpty)
-                    readiness("Promoted Takes", ready: project.shots.allSatisfy { $0.takes.contains(where: { $0.isPromoted }) })
+                    readiness("Promoted Takes", ready: project.shots.allSatisfy { $0.exportablePromotedTake != nil })
                     readiness("Audio", ready: project.shots.contains { !$0.audioClips.isEmpty })
                     Button("Check Project", systemImage: "checkmark.seal", action: check)
                 }
@@ -794,6 +806,7 @@ private struct LayerInspector: View {
     let frameRate: FrameRate
     let canvas: RSSCore.Canvas
     let characters: [CharacterBible]
+    let locations: [LocationBible]
     let isRendering: Bool
     let renderPreview: () -> Void
     let renderFinal: () -> Void
@@ -810,6 +823,7 @@ private struct LayerInspector: View {
     @State private var editSteps = 12
     @State private var editSeed = 0
     @State private var editReferencePath: String?
+    @State private var editSecondaryReferencePath: String?
     @State private var editStyleReferencePath: String?
     @State private var inspectorTab = InspectorTab.layers
     @State private var retakeStartFrame = 0
@@ -844,7 +858,14 @@ private struct LayerInspector: View {
         .alert("Operation failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
             Button("OK") { importError = nil }
         } message: { Text(importError ?? "") }
-        .task { rendererChoices = RendererChoice.installed() }
+        .task {
+            rendererChoices = RendererChoice.installed()
+            synchronizeReferenceDefaults()
+        }
+        .onChange(of: selectedLayerID) { _, _ in synchronizeReferenceDefaults() }
+        .onChange(of: editReferencePath) { _, path in
+            if path != nil && path == editSecondaryReferencePath { editSecondaryReferencePath = nil }
+        }
     }
 
     @ViewBuilder private var shotMetadata: some View {
@@ -882,14 +903,33 @@ private struct LayerInspector: View {
             if let index = shot.layers.firstIndex(where: { $0.id == selectedLayerID }) {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Layer Name", text: $shot.layers[index].name)
-                    Picker("Type", selection: $shot.layers[index].kind) {
+                    Picker("Type", selection: Binding(
+                        get: { shot.layers[index].kind },
+                        set: { kind in
+                            if shot.layers[index].kind != kind { shot.layers[index].bibleID = nil }
+                            shot.layers[index].kind = kind
+                        }
+                    )) {
                         ForEach(LayerKind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    if shot.layers[index].kind == .character {
+                        Picker("Character Bible", selection: $shot.layers[index].bibleID) {
+                            Text("Unlinked").tag(UUID?.none)
+                            ForEach(characters) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                    } else if shot.layers[index].kind == .background {
+                        Picker("Location Bible", selection: $shot.layers[index].bibleID) {
+                            Text("Unlinked").tag(UUID?.none)
+                            ForEach(locations) { Text($0.name).tag(Optional($0.id)) }
+                        }
                     }
                     Picker("Protection", selection: $shot.layers[index].lockPolicy) {
                         ForEach(LockPolicy.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
                     Toggle("Visible", isOn: $shot.layers[index].isVisible)
-                }.padding(12)
+                }
+                .padding(12)
+                .onChange(of: shot.layers[index].bibleID) { _, _ in synchronizeReferenceDefaults() }
             } else {
                 ContentUnavailableView("Select a Layer", systemImage: "square.3.layers.3d", description: Text("Choose a layer in the left sidebar to edit its properties."))
             }
@@ -951,7 +991,7 @@ private struct LayerInspector: View {
                             }.labelsHidden()
                         }
                         GridRow {
-                            Text("Identity").foregroundStyle(.secondary)
+                            Text("Identity A").foregroundStyle(.secondary)
                             Picker("Identity Reference", selection: $editReferencePath) {
                                 Text("No Reference").tag(String?.none)
                                 ForEach(approvedCharacterReferences, id: \.path) { reference in
@@ -960,9 +1000,18 @@ private struct LayerInspector: View {
                             }.labelsHidden()
                         }
                         GridRow {
+                            Text("Identity B").foregroundStyle(.secondary)
+                            Picker("Second Identity Reference", selection: $editSecondaryReferencePath) {
+                                Text("No Second Character").tag(String?.none)
+                                ForEach(approvedCharacterReferences.filter { $0.path != editReferencePath }, id: \.path) { reference in
+                                    Text(reference.label).tag(Optional(reference.path))
+                                }
+                            }.labelsHidden()
+                        }
+                        GridRow {
                             Text("Drawing Look").foregroundStyle(.secondary)
                             Picker("Drawing Look", selection: $editStyleReferencePath) {
-                                Text("Automatic · Best Frame").tag(String?.none)
+                                Text("No Image · Use Style Bible Rules").tag(String?.none)
                                 ForEach(approvedStyleReferences, id: \.path) { reference in
                                     Text(reference.label).tag(Optional(reference.path))
                                 }
@@ -1049,10 +1098,12 @@ DisclosureGroup("Engine / Advanced") {
                         }
                         Label("Quality checks are advisory. They never block Review, Final render, selection, or export.", systemImage: "info.circle")
                             .font(.caption).foregroundStyle(.secondary)
+                        Text("Final motion is generated at up to 1024 px on the long edge, then fitted to the 1080p project canvas.")
+                            .font(.caption).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 5) {
                             readinessRow("Source image", ready: hasVisibleSource, detail: hasVisibleSource ? "Ready" : "Import or generate a Shot image")
                             readinessRow("Motion direction", ready: hasMotionDirection, detail: hasMotionDirection ? "Ready" : "Describe the action in Motion")
-                            readinessRow("Video renderer", ready: hasVideoRenderer, detail: hasVideoRenderer ? "LTX 2.5 ready" : "LTX 2.5 is unavailable")
+                            readinessRow("Video renderer", ready: selectedRendererSupportsMotion, detail: selectedRendererSupportsMotion ? "Motion generation ready" : "Choose Automatic or a motion renderer")
                             readinessRow("Identity lock", ready: hasIdentityReference, detail: hasIdentityReference ? "Approved reference linked" : "Recommended before Final")
                             readinessRow("Style lock", ready: resolvedStyleReference != nil, detail: resolvedStyleReference != nil ? "Approved look linked" : "Add an approved production frame")
                         }
@@ -1147,6 +1198,7 @@ DisclosureGroup("Engine / Advanced") {
         isSegmenting = true
         taskProgress = StudioTaskProgress(title: "Separating character", detail: "SAM is creating a layer mask", startedAt: .now, expectedSeconds: 45)
         operationTask = Task {
+            defer { try? FileManager.default.removeItem(at: output) }
             do {
                 let processor = try SAM21Runtime.resolve(developmentRoot: developmentRoot).processor()
                 let result = try await processor.process(request)
@@ -1155,7 +1207,7 @@ DisclosureGroup("Engine / Advanced") {
                 let maskName = "\(token)-mask.png"
                 assets[maskName] = result.maskData
                 let mask = AssetReference(name: "\(source.name) Mask", relativePath: "Assets/\(maskName)")
-                let newLayer = Layer(name: "\(source.name) Cutout", kind: shot.layers[index].kind, source: source, lockPolicy: .layer, mask: mask, approval: .generated)
+                let newLayer = Layer(name: "\(source.name) Cutout", kind: shot.layers[index].kind, source: source, lockPolicy: .layer, mask: mask, approval: .generated, bibleID: shot.layers[index].bibleID)
                 shot.layers.insert(newLayer, at: index)
                 selectedLayerID = newLayer.id
             } catch {
@@ -1176,12 +1228,20 @@ DisclosureGroup("Engine / Advanced") {
         let dimensions = editDimensions()
         var referenceData: [Data] = []
         var identityImageNumber: Int?
+        var secondaryIdentityImageNumber: Int?
         var styleImageNumber: Int?
         if let identity = editReferencePath.flatMap({ assets[URL(filePath: $0).lastPathComponent] }) {
             referenceData.append(identity)
             identityImageNumber = referenceData.count + 1
         }
+        if editSecondaryReferencePath != editReferencePath,
+           let secondary = editSecondaryReferencePath.flatMap({ assets[URL(filePath: $0).lastPathComponent] }) {
+            referenceData.append(secondary)
+            secondaryIdentityImageNumber = referenceData.count + 1
+        }
         if let styleReference = resolvedStyleReference,
+           styleReference.relativePath != editReferencePath,
+           styleReference.relativePath != editSecondaryReferencePath,
            let data = assets[URL(filePath: styleReference.relativePath).lastPathComponent] {
             referenceData.append(data)
             styleImageNumber = referenceData.count + 1
@@ -1189,13 +1249,17 @@ DisclosureGroup("Engine / Advanced") {
         let selectedCharacter = editReferencePath.flatMap { path in
             characters.first { character in character.approvedReferences.contains { $0.relativePath == path } }
         }
+        let selectedSecondaryCharacter = editSecondaryReferencePath.flatMap { path in
+            characters.first { character in character.approvedReferences.contains { $0.relativePath == path } }
+        }
         let prompt = ImageEditPromptCompiler().compile(
             direction: editPrompt,
             canvas: canvas,
             layerKind: originalLayer.kind,
             character: selectedCharacter,
+            secondaryCharacter: selectedSecondaryCharacter,
             style: style,
-            references: .init(identityImageNumber: identityImageNumber, styleImageNumber: styleImageNumber)
+            references: .init(identityImageNumber: identityImageNumber, secondaryIdentityImageNumber: secondaryIdentityImageNumber, styleImageNumber: styleImageNumber)
         )
         let taskStart = Date.now
         let recipePrompt = editPrompt
@@ -1204,8 +1268,10 @@ DisclosureGroup("Engine / Advanced") {
         let modelID = editSteps >= 30 ? QwenImageEditRuntime.highFidelityModel : QwenImageEditRuntime.model
         let runtime = QwenImageEditRuntime.resolve(model: modelID, developmentRoot: developmentRoot)
         let recipeReference = editReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
+        let recipeSecondaryReference = editSecondaryReferencePath.flatMap { path in approvedCharacterReferences.first { $0.path == path }?.asset }
         let recipeStyleReference = resolvedStyleReference
-        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, negativePrompt: ImageEditPromptCompiler.negativePrompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { progress in
+        let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let request = ImageEditRequest(sourceData: sourceData, referenceData: referenceData, maskData: mask, prompt: prompt, negativePrompt: ImageEditPromptCompiler.negativePrompt, width: dimensions.width, height: dimensions.height, steps: editSteps, seed: editSeed, outputDirectory: output) { progress in
             Task { @MainActor in
                 taskProgress = StudioTaskProgress(title: "Generating shot image", detail: progress.stage, startedAt: taskStart, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 1_300, fraction: progress.fraction)
             }
@@ -1213,18 +1279,20 @@ DisclosureGroup("Engine / Advanced") {
         isAIEditing = true
         taskProgress = StudioTaskProgress(title: "Generating shot image", detail: "Qwen is composing the scene at the Shot aspect ratio", startedAt: .now, expectedSeconds: editSteps <= 4 ? 240 : editSteps <= 12 ? 600 : 1_300)
         operationTask = Task {
+            defer { try? FileManager.default.removeItem(at: output) }
             do {
                 let result = try await runtime.processor().edit(request)
                 let name = "\(UUID().uuidString)-qwen-edit.png"
                 assets[name] = result.imageData
                 let edited = AssetReference(name: "\(source.name) AI Edit", relativePath: "Assets/\(name)")
                 var recipe = ImageEditRecipe(processorID: result.processorID, model: modelID, prompt: recipePrompt, steps: recipeSteps, guidance: 4, seed: recipeSeed, reference: recipeReference)
+                recipe.secondaryReference = recipeSecondaryReference
                 recipe.source = source
                 recipe.styleReference = recipeStyleReference
                 recipe.composedPrompt = request.prompt
                 recipe.width = request.width
                 recipe.height = request.height
-                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .identity, approval: .generated, imageEditRecipe: recipe)
+                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .identity, approval: .generated, imageEditRecipe: recipe, bibleID: originalLayer.bibleID)
                 let currentIndex = shot.layers.firstIndex(where: { $0.id == layerID }) ?? 0
                 shot.layers.insert(layer, at: currentIndex)
                 selectedLayerID = layer.id
@@ -1256,16 +1324,7 @@ DisclosureGroup("Engine / Advanced") {
     private var resolvedStyleReference: AssetReference? {
         if let path = editStyleReferencePath,
            let selected = approvedStyleReferences.first(where: { $0.path == path })?.asset { return selected }
-        let targetRatio = Double(canvas.width) / Double(canvas.height)
-        return approvedStyleReferences.min { lhs, rhs in
-            styleAspectDistance(lhs.asset, targetRatio: targetRatio) < styleAspectDistance(rhs.asset, targetRatio: targetRatio)
-        }?.asset
-    }
-
-    private func styleAspectDistance(_ asset: AssetReference, targetRatio: Double) -> Double {
-        guard let data = assets[URL(filePath: asset.relativePath).lastPathComponent],
-              let image = NSBitmapImageRep(data: data), image.pixelsHigh > 0 else { return .greatestFiniteMagnitude }
-        return abs(log((Double(image.pixelsWide) / Double(image.pixelsHigh)) / targetRatio))
+        return nil
     }
 
     private var hasVisibleSource: Bool {
@@ -1281,7 +1340,12 @@ DisclosureGroup("Engine / Advanced") {
     }
 
     private var hasVideoRenderer: Bool {
-        rendererChoices.contains { $0.id == "local.ltx-2.5-mlx" }
+        rendererChoices.contains(where: \.supportsMotion)
+    }
+
+    private var selectedRendererSupportsMotion: Bool {
+        guard let id = shot.preferredRendererID else { return hasVideoRenderer }
+        return rendererChoices.first(where: { $0.id == id })?.supportsMotion == true
     }
 
     private var hasIdentityReference: Bool {
@@ -1289,7 +1353,7 @@ DisclosureGroup("Engine / Advanced") {
     }
 
     private var canGenerateMotion: Bool {
-        hasVisibleSource && hasMotionDirection && hasVideoRenderer
+        hasVisibleSource && hasMotionDirection && selectedRendererSupportsMotion
     }
 
     @ViewBuilder
@@ -1308,7 +1372,26 @@ DisclosureGroup("Engine / Advanced") {
         editSteps = recipe.steps
         editSeed = recipe.seed
         editReferencePath = recipe.reference?.relativePath
+        editSecondaryReferencePath = recipe.secondaryReference?.relativePath
         editStyleReferencePath = recipe.styleReference?.relativePath
+    }
+
+    private func synchronizeReferenceDefaults() {
+        guard let layer = shot.layers.first(where: { $0.id == selectedLayerID }) else {
+            editReferencePath = nil
+            editSecondaryReferencePath = nil
+            editStyleReferencePath = nil
+            return
+        }
+        if layer.kind == .character,
+           let bibleID = layer.bibleID,
+           let character = characters.first(where: { $0.id == bibleID }) {
+            editReferencePath = character.approvedReferences.first?.relativePath
+        } else {
+            editReferencePath = nil
+        }
+        editSecondaryReferencePath = nil
+        editStyleReferencePath = nil
     }
 
     private func duplicateLayer(_ id: UUID) {
@@ -1343,6 +1426,7 @@ DisclosureGroup("Engine / Advanced") {
         isProcessingDepth = true
         taskProgress = StudioTaskProgress(title: "Analyzing depth", detail: "Depth Anything is building the depth map", startedAt: .now, expectedSeconds: 30)
         operationTask = Task {
+            defer { try? FileManager.default.removeItem(at: output) }
             do {
                 let result = try await DepthAnythingRuntime.resolve(developmentRoot: developmentRoot).processor().processDepth(request)
                 guard let index = shot.layers.firstIndex(where: { $0.id == layerID }) else { throw CancellationError() }
@@ -1364,6 +1448,7 @@ DisclosureGroup("Engine / Advanced") {
 
     private func deleteTake(at index: Int) {
         guard shot.takes.indices.contains(index), shot.takes[index].status != .rendering else { return }
+        let outputPath = shot.takes[index].outputRelativePath
         if selectedTakeID == shot.takes[index].id {
             selectedTakeID = nil
             viewerMode = .edit
@@ -1373,6 +1458,9 @@ DisclosureGroup("Engine / Advanced") {
             viewerMode = .result
         }
         shot.takes.remove(at: index)
+        if let outputPath, !shot.takes.contains(where: { $0.outputRelativePath == outputPath }) {
+            removeOwnedTakeFile(at: outputPath)
+        }
     }
 
     private func retake(from index: Int, applyingFixes: Bool = false) {
@@ -1428,18 +1516,19 @@ DisclosureGroup("Engine / Advanced") {
                 }
                 let result = try await ShotEngine(router: router).render(request)
                 taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
-                let report = isPlayableMovie(result.outputURL.path) ? try? await VideoQualityAnalyzer().analyze(result.outputURL) : nil
-                var identity: VisualIdentityReport?
-                if let source = plan.layers.first(where: { $0.source != nil })?.source,
-                   let data = request.data(for: source), isPlayableMovie(result.outputURL.path) {
-                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: result.outputURL)
-                }
+                let identitySource = plan.layers.first(where: { $0.source != nil })?.source.flatMap { request.data(for: $0) }
+                let diagnostics = isPlayableMovie(result.outputURL.path)
+                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySource: identitySource)
+                    : TakeDiagnostics()
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[resultIndex].rendererID = result.rendererID
                     shot.takes[resultIndex].status = .completed
                     shot.takes[resultIndex].outputRelativePath = result.outputURL.path
-                    shot.takes[resultIndex].qualityReport = report
-                    shot.takes[resultIndex].identityReport = identity
+                    shot.takes[resultIndex].qualityReport = diagnostics.quality
+                    shot.takes[resultIndex].identityReport = diagnostics.identity
+                    if !diagnostics.warnings.isEmpty {
+                        shot.takes[resultIndex].notes += "\nDiagnostics unavailable: \(diagnostics.warnings.joined(separator: "; "))"
+                    }
                 }
             } catch {
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -1464,17 +1553,18 @@ DisclosureGroup("Engine / Advanced") {
         taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
         operationTask = Task {
             do {
-                let report = try await VideoQualityAnalyzer().analyze(URL(filePath: path))
-                var identity: VisualIdentityReport?
-                if let source = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source,
-                   let data = assets[URL(filePath: source.relativePath).lastPathComponent] {
-                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: URL(filePath: path))
-                }
+                let identitySource = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source
+                    .flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
+                let diagnostics = await analyzeTakeDiagnostics(videoURL: URL(filePath: path), identitySource: identitySource)
                 if let current = shot.takes.firstIndex(where: { $0.id == takeID }) {
-                    shot.takes[current].qualityReport = report
-                    shot.takes[current].identityReport = identity
+                    shot.takes[current].qualityReport = diagnostics.quality
+                    shot.takes[current].identityReport = diagnostics.identity
+                    if !diagnostics.warnings.isEmpty {
+                        shot.takes[current].notes += "\nDiagnostics unavailable: \(diagnostics.warnings.joined(separator: "; "))"
+                    }
                 }
-            } catch { importError = error.localizedDescription }
+                if !diagnostics.warnings.isEmpty { importError = diagnostics.warnings.joined(separator: "\n") }
+            }
             taskProgress = nil
         }
     }
@@ -1543,19 +1633,26 @@ DisclosureGroup("Engine / Advanced") {
                 taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: "Joining replacement to original Take", startedAt: started, expectedSeconds: 600, fraction: 0.9)
                 let patchedURL = output.appending(path: "partial-take-\(take.id).mov")
                 try await patcher.replacing(range, in: URL(filePath: originalPath), with: segment.outputURL, frameRate: frameRate, outputURL: patchedURL)
-                let report = try? await VideoQualityAnalyzer().analyze(patchedURL)
-                let continuity = try? await patcher.continuity(in: patchedURL, around: range, frameRate: frameRate, totalFrames: shot.frameCount)
-                var identity: VisualIdentityReport?
-                if let source = fullPlan.layers.first(where: { $0.source != nil })?.source,
-                   let data = assets[URL(filePath: source.relativePath).lastPathComponent] {
-                    identity = try? await VisualIdentityAnalyzer().analyze(referenceData: data, videoURL: patchedURL)
+                let identitySource = fullPlan.layers.first(where: { $0.source != nil })?.source
+                    .flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
+                let diagnostics = await analyzeTakeDiagnostics(videoURL: patchedURL, identitySource: identitySource)
+                var continuity: PatchContinuityReport?
+                var continuityWarning: String?
+                do {
+                    continuity = try await patcher.continuity(in: patchedURL, around: range, frameRate: frameRate, totalFrames: shot.frameCount)
+                } catch {
+                    continuityWarning = error.localizedDescription
                 }
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[current].status = .completed
                     shot.takes[current].outputRelativePath = patchedURL.path
-                    shot.takes[current].qualityReport = report
+                    shot.takes[current].qualityReport = diagnostics.quality
                     shot.takes[current].patchContinuity = continuity
-                    shot.takes[current].identityReport = identity
+                    shot.takes[current].identityReport = diagnostics.identity
+                    let warnings = diagnostics.warnings + [continuityWarning].compactMap { $0 }
+                    if !warnings.isEmpty {
+                        shot.takes[current].notes += "\nDiagnostics unavailable: \(warnings.joined(separator: "; "))"
+                    }
                 }
             } catch {
                 if let current = shot.takes.firstIndex(where: { $0.id == take.id }) {
@@ -2119,6 +2216,47 @@ private func isPlayableMovie(_ path: String) -> Bool {
     ["mov", "mp4", "m4v"].contains(URL(filePath: path).pathExtension.lowercased())
 }
 
+private func removeOwnedTakeFile(at path: String) {
+    let file = URL(filePath: path).standardizedFileURL
+    let temporaryRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+    let supportRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appending(path: "RSS Studio/Renders", directoryHint: .isDirectory).standardizedFileURL
+    func isInside(_ url: URL, root: URL) -> Bool {
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        return url.path.hasPrefix(rootPath)
+    }
+    guard isInside(file, root: temporaryRoot) || isInside(file, root: supportRoot) else { return }
+    let parent = file.deletingLastPathComponent()
+    if file.lastPathComponent == "take.mov", isInside(parent, root: supportRoot) {
+        try? FileManager.default.removeItem(at: parent)
+    } else {
+        try? FileManager.default.removeItem(at: file)
+    }
+}
+
+private struct TakeDiagnostics {
+    var quality: VideoQualityReport?
+    var identity: VisualIdentityReport?
+    var warnings: [String] = []
+}
+
+private func analyzeTakeDiagnostics(videoURL: URL, identitySource: Data?) async -> TakeDiagnostics {
+    var result = TakeDiagnostics()
+    do {
+        result.quality = try await VideoQualityAnalyzer().analyze(videoURL)
+    } catch {
+        result.warnings.append("Motion/stability check failed: \(error.localizedDescription)")
+    }
+    if let identitySource {
+        do {
+            result.identity = try await VisualIdentityAnalyzer().analyze(referenceData: identitySource, videoURL: videoURL)
+        } catch {
+            result.warnings.append("Identity check failed: \(error.localizedDescription)")
+        }
+    }
+    return result
+}
+
 private struct CameraKeyframeEditor: View {
     @Binding var shot: Shot
     let frame: Int
@@ -2140,7 +2278,7 @@ private struct CameraKeyframeEditor: View {
                 HStack {
                     interpolationPicker
                     Button("Set Camera Keyframe", systemImage: "camera.aperture") { setKeyframe() }
-                    Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                    Button("Delete", systemImage: "trash", role: .destructive) { deleteKeyframe() }
                         .disabled(!hasKeyframe)
                 }
             }
@@ -2189,10 +2327,11 @@ private struct CameraKeyframeEditor: View {
 private struct RendererChoice: Identifiable {
     let id: String
     let name: String
+    let supportsMotion: Bool
 
-    static let metal = RendererChoice(id: "local.metal-compositor", name: "Metal Layer Compositor")
-    static let manifest = RendererChoice(id: "local.manifest", name: "Manifest Preview")
-    static let ltx = RendererChoice(id: "local.ltx-2.5-mlx", name: "LTX 2.5 MLX")
+    static let metal = RendererChoice(id: "local.metal-compositor", name: "Metal Layer Compositor · Still/Keyframes", supportsMotion: false)
+    static let manifest = RendererChoice(id: "local.manifest", name: "Manifest Only", supportsMotion: false)
+    static let ltx = RendererChoice(id: "local.ltx-2.5-mlx", name: "LTX 2.5 MLX", supportsMotion: true)
 
     static func installed() -> [RendererChoice] {
         var choices = [metal, manifest]
@@ -2200,7 +2339,7 @@ private struct RendererChoice: Identifiable {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return choices }
         let directory = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
         if let plugins = try? RendererPluginManifest.load(from: directory) {
-            choices += plugins.map { RendererChoice(id: $0.manifest.id, name: $0.manifest.displayName) }
+            choices += plugins.map { RendererChoice(id: $0.manifest.id, name: $0.manifest.displayName, supportsMotion: $0.manifest.capabilities.contains(.videoGeneration)) }
         }
         return choices
     }
@@ -2232,7 +2371,7 @@ private struct LayerTransformEditor: View {
                         ForEach(Interpolation.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                     Button("Set Keyframe", systemImage: "diamond.fill") { setKeyframe() }
-                    Button("Delete", systemImage: "diamond.slash", role: .destructive) { deleteKeyframe() }
+                    Button("Delete", systemImage: "trash", role: .destructive) { deleteKeyframe() }
                         .disabled(!hasKeyframe)
                 }
             }
@@ -2396,7 +2535,9 @@ private struct CanvasPreview: View {
     }
 
     private func fittedSize(in available: CGSize) -> CGSize {
-        let scale = min(available.width / Double(canvas.width), available.height / Double(canvas.height))
+        let width = max(1, available.width)
+        let height = max(1, available.height)
+        let scale = max(0.001, min(width / Double(canvas.width), height / Double(canvas.height)))
         return CGSize(width: Double(canvas.width) * scale, height: Double(canvas.height) * scale)
     }
 

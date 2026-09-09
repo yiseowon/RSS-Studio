@@ -23,7 +23,7 @@ public struct ProductionChecker: Sendable {
         }
 
         for shot in project.shots {
-            if !shot.takes.contains(where: { $0.isPromoted && $0.status == .completed }) {
+            if shot.exportablePromotedTake == nil {
                 issues.append(issue(shot, "promoted-take", .warning, "has no promoted completed take."))
             }
             if shot.layers.filter(\.isVisible).isEmpty {

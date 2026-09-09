@@ -101,6 +101,15 @@ swift run RSSStudio
 
 Xcode에서는 `Package.swift`를 열고 `RSSStudio` executable scheme을 실행해도 됩니다.
 
+Finder에서 실행할 수 있는 개발용 앱 번들은 다음 명령으로 재현할 수 있습니다.
+
+```sh
+./scripts/build-app.sh
+open "dist/RSS Studio.app"
+```
+
+이 번들은 로컬 테스트용 ad-hoc 서명을 사용합니다. 다른 Mac에 배포하려면 Developer ID 서명과 공증이 별도로 필요합니다.
+
 모델 없이도 프로젝트 편집, 저장, 데이터 모델 테스트와 deterministic Metal compositor를 사용할 수 있습니다. 생성 관련 버튼은 해당 런타임이 준비된 경우에만 활성화됩니다.
 
 ## 로컬 모델 설정
@@ -221,6 +230,7 @@ RSS_ONE_NOTE=1 swift test --filter OneNoteProductionTests
 
 - LTX 기반 영상의 얼굴, 손, 선화와 다인물 정체성은 샷에 따라 흔들릴 수 있습니다.
 - Style Bible과 레퍼런스 조건은 생성 프롬프트와 입력을 강화하지만, 현재 앱 안에서 별도 LoRA를 학습하지는 않습니다.
+- Style Bible의 텍스트 규칙은 자동 적용되지만, 작화 이미지는 장면 내용이 섞이는 것을 막기 위해 사용자가 `Drawing Look`에서 직접 고른 경우에만 생성 모델에 전달됩니다.
 - `HARD_PIXEL`, 복잡한 animated layer, contact constraint를 영상 생성 백엔드가 보장하지 못하는 경우 해당 요청은 거부됩니다.
 - 최종 1080p 출력이 가능해도 생성 모델의 내부 해상도와 정보량 자체가 1080p 품질을 보장하지는 않습니다.
 - 모델 자동 설치, 서명·공증된 배포 앱과 복구 가능한 다운로드 관리자는 아직 포함되지 않았습니다.

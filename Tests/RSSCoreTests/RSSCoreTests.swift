@@ -225,7 +225,10 @@ import Testing
     let request = RenderRequest(project: renderedProject, shotID: renderedProject.shots[0].id, quality: .final, outputDirectory: FileManager.default.temporaryDirectory)
     let plan = try RenderPlanCompiler().compile(request)
     let take = Take(number: 1, rendererID: "test", status: .completed, renderPlan: plan)
-    let current = RSSProject(name: "Now", shots: [Shot(name: "SH010", takes: [take])])
+    var current = renderedProject
+    current.name = "Now"
+    current.shots[0].layers = []
+    current.shots[0].takes = [take]
     let archive = ProjectArchive(project: current, assets: ["history.png": Data([1, 2, 3])])
     let decoded = try ProjectArchive(fileWrapper: archive.fileWrapper())
     #expect(decoded.assets["history.png"] == Data([1, 2, 3]))
@@ -658,12 +661,15 @@ import Testing
 
 @Test func projectPackageRetainsImageEditRecipeReference() throws {
     let reference = AssetReference(name: "Identity", relativePath: "Assets/identity.png")
-    let recipe = ImageEditRecipe(processorID: "qwen", model: "2511", prompt: "smile", steps: 12, guidance: 4, seed: 1, reference: reference)
+    let second = AssetReference(name: "Second", relativePath: "Assets/second.png")
+    var recipe = ImageEditRecipe(processorID: "qwen", model: "2511", prompt: "smile", steps: 12, guidance: 4, seed: 1, reference: reference)
+    recipe.secondaryReference = second
     var shot = Shot(name: "Recipe")
     shot.layers = [Layer(name: "Edit", kind: .character, imageEditRecipe: recipe)]
-    let archive = ProjectArchive(project: RSSProject(name: "Recipe", shots: [shot]), assets: ["identity.png": Data("identity".utf8)])
+    let archive = ProjectArchive(project: RSSProject(name: "Recipe", shots: [shot]), assets: ["identity.png": Data("identity".utf8), "second.png": Data("second".utf8)])
     let restored = try ProjectArchive(fileWrapper: archive.fileWrapper())
     #expect(restored.assets["identity.png"] == Data("identity".utf8))
+    #expect(restored.assets["second.png"] == Data("second".utf8))
 }
 
 @Test func ltxRendererRunsImageToVideoContract() async throws {
@@ -695,9 +701,12 @@ import Testing
     #expect(await renderer.canRender(request))
     let result = try await renderer.render(request)
     #expect(FileManager.default.fileExists(atPath: result.outputURL.path))
-    let fitted = NSBitmapImageRep(data: try Data(contentsOf: result.outputURL.deletingLastPathComponent().appending(path: "first-frame.png")))
+    let fittedURL = root.appending(path: "fitted.png")
+    try LTXVideoRenderer.writeFittedPNG(imageData, to: fittedURL, width: 512, height: 320)
+    let fitted = NSBitmapImageRep(data: try Data(contentsOf: fittedURL))
     #expect(fitted?.pixelsWide == 512)
     #expect(fitted?.pixelsHigh == 320)
+    #expect(!FileManager.default.fileExists(atPath: result.outputURL.deletingLastPathComponent().appending(path: "generated.mp4").path))
 }
 
 @Test func ltxAutomaticallyProtectsTwoDimensionalStyleAndSilencesOutput() {

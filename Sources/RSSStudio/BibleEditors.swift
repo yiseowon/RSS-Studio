@@ -90,7 +90,7 @@ struct StyleBibleEditor: View {
                 HStack {
                     Button("Add Style References", systemImage: "photo.stack") { importAndClassifyReferences() }
                         .buttonStyle(.borderedProminent)
-                    Button("Analyze Style", systemImage: "wand.and.rays") { analyzeStyle() }
+                    Button("Summarize Color & Lines", systemImage: "eyedropper.halffull") { analyzeStyle() }
                         .disabled(style.dimensions.flatMap(\.references).isEmpty)
                 }
                 if let profile = style.profile {

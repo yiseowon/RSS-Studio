@@ -2,10 +2,12 @@ import Foundation
 
 public struct ImageEditReferencePlan: Equatable, Sendable {
     public var identityImageNumber: Int?
+    public var secondaryIdentityImageNumber: Int?
     public var styleImageNumber: Int?
 
-    public init(identityImageNumber: Int? = nil, styleImageNumber: Int? = nil) {
+    public init(identityImageNumber: Int? = nil, secondaryIdentityImageNumber: Int? = nil, styleImageNumber: Int? = nil) {
         self.identityImageNumber = identityImageNumber
+        self.secondaryIdentityImageNumber = secondaryIdentityImageNumber
         self.styleImageNumber = styleImageNumber
     }
 }
@@ -20,6 +22,7 @@ public struct ImageEditPromptCompiler: Sendable {
         canvas: Canvas,
         layerKind: LayerKind,
         character: CharacterBible?,
+        secondaryCharacter: CharacterBible? = nil,
         style: StyleBible,
         references: ImageEditReferencePlan
     ) -> String {
@@ -34,6 +37,14 @@ public struct ImageEditPromptCompiler: Sendable {
         if let character {
             let facts = characterFacts(character)
             if !facts.isEmpty { instructions.append("Character continuity: \(facts.joined(separator: "; ")).") }
+        }
+        if let number = references.secondaryIdentityImageNumber {
+            instructions.append("IMAGE \(number) is a second IDENTITY reference only. Keep this person separate from the first character; copy this person's own face, hair, proportions, costume and identifying details without copying the pose, crop, background, lighting, or drawing style.")
+        }
+        if let secondaryCharacter {
+            let facts = characterFacts(secondaryCharacter)
+            let prefix = secondaryCharacter.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !facts.isEmpty { instructions.append("\(prefix.isEmpty ? "Second character" : prefix) continuity: \(facts.joined(separator: "; ")).") }
         }
         if let number = references.styleImageNumber {
             instructions.append("IMAGE \(number) is the authoritative STYLE reference only. Match its line weight and variation, shape simplification, eye and facial rendering conventions, flat color relationships, cel-shadow shapes, texture restraint, and detail density. Do not copy its people, objects, pose, or composition.")

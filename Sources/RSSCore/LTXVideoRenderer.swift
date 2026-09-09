@@ -43,15 +43,22 @@ public struct LTXVideoRuntime: Equatable, Sendable {
             && FileManager.default.fileExists(atPath: gemmaCacheURL.path)
     }
 
-    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, developmentRoot: URL? = nil) -> Self {
-        let installed = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "RSS Studio/Backends/LTX25MLX")
-        let executable = developmentRoot?.appending(path: "work/ltx-venv/bin/ltx-2-mlx") ?? installed.appending(path: ".venv/bin/ltx-2-mlx")
-        let model = developmentRoot?.appending(path: "work/models/ltx-2.5-q4") ?? installed.appending(path: "model")
+    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment, applicationSupport: URL? = nil, developmentRoot: URL? = nil) -> Self {
+        let support = applicationSupport ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let installedRoot = support.appending(path: "RSS Studio/Backends/LTX25MLX")
+        let ffmpeg = environment["RSS_FFMPEG"].map { URL(filePath: $0) } ?? URL(filePath: "/opt/homebrew/bin/ffmpeg")
+        let gemma = environment["RSS_LTX_GEMMA_CACHE"].map { URL(filePath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".cache/huggingface/hub/models--mlx-community--gemma-3-12b-it-4bit")
+        let installed = Self(executableURL: installedRoot.appending(path: ".venv/bin/ltx-2-mlx"), modelURL: installedRoot.appending(path: "model"), ffmpegURL: ffmpeg, gemmaCacheURL: gemma)
+        let development = developmentRoot.map {
+            Self(executableURL: $0.appending(path: "work/ltx-venv/bin/ltx-2-mlx"), modelURL: $0.appending(path: "work/models/ltx-2.5-q4"), ffmpegURL: ffmpeg, gemmaCacheURL: gemma)
+        }
+        let fallback = installed.isReady ? installed : development.flatMap { $0.isReady ? $0 : nil } ?? installed
         return Self(
-            executableURL: environment["RSS_LTX_EXECUTABLE"].map { URL(filePath: $0) } ?? executable,
-            modelURL: environment["RSS_LTX_MODEL"].map { URL(filePath: $0) } ?? model,
-            ffmpegURL: environment["RSS_FFMPEG"].map { URL(filePath: $0) } ?? URL(filePath: "/opt/homebrew/bin/ffmpeg"),
-            gemmaCacheURL: environment["RSS_LTX_GEMMA_CACHE"].map { URL(filePath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".cache/huggingface/hub/models--mlx-community--gemma-3-12b-it-4bit")
+            executableURL: environment["RSS_LTX_EXECUTABLE"].map { URL(filePath: $0) } ?? fallback.executableURL,
+            modelURL: environment["RSS_LTX_MODEL"].map { URL(filePath: $0) } ?? fallback.modelURL,
+            ffmpegURL: ffmpeg,
+            gemmaCacheURL: gemma
         )
     }
 }
@@ -87,8 +94,17 @@ public struct LTXVideoRenderer: ShotRenderer {
         let job = request.outputDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
         let input = job.appending(path: "first-frame.png")
+        let endingInput = job.appending(path: "end-frame.png")
         let raw = job.appending(path: "generated.mp4")
         let output = job.appending(path: "take.mov")
+        defer {
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: endingInput)
+            try? FileManager.default.removeItem(at: raw)
+            if !FileManager.default.fileExists(atPath: output.path) {
+                try? FileManager.default.removeItem(at: job)
+            }
+        }
         let targetFrames = shot.frameCount
         let generatedFrames = Int(ceil(Double(max(targetFrames - 1, 0)) / 8)) * 8 + 1
         let preview = request.quality == .preview
@@ -97,13 +113,12 @@ public struct LTXVideoRenderer: ShotRenderer {
         let size = (max(64, Int((Double(canvas.width) * scale / 64).rounded()) * 64), max(64, Int((Double(canvas.height) * scale / 64).rounded()) * 64))
         try Self.writeFittedPNG(data, to: input, width: size.0, height: size.1)
         request.progress?(.init(0.12, "Generating motion with LTX 2.5"))
-        let prompt = Self.composedPrompt(for: shot, style: request.project.style)
+        let prompt = Self.composedPrompt(for: shot, project: request.project)
         let steps = Self.steps(for: shot.motionQuality)
         var arguments = ["generate", "--model", runtime.modelURL.path, "--distilled", "--stage1-steps", "\(steps.0)", "--stage2-steps", "\(steps.1)", "--image", input.path, "0", "0.9", "--prompt", prompt, "--width", "\(size.0)", "--height", "\(size.1)", "--frames", "\(generatedFrames)", "--frame-rate", "\(request.project.frameRate.value)", "--seed", "\(shot.motionSeed)", "--low-ram", "--quiet", "--output", raw.path]
         if let endingFrame = request.endingFrameData {
-            let end = job.appending(path: "end-frame.png")
-            try Self.writeFittedPNG(endingFrame, to: end, width: size.0, height: size.1)
-            arguments += ["--image", end.path, "\(targetFrames - 1)", "1.0"]
+            try Self.writeFittedPNG(endingFrame, to: endingInput, width: size.0, height: size.1)
+            arguments += ["--image", endingInput.path, "\(targetFrames - 1)", "1.0"]
         }
         try execute(runtime.executableURL, arguments)
         request.progress?(.init(0.86, preview ? "Encoding preview movie" : "Upscaling and encoding final movie"))
@@ -135,9 +150,12 @@ public struct LTXVideoRenderer: ShotRenderer {
         if shot.tracks.contains(where: { $0.keyframes.count > 1 }) || !shot.xSheet.exposures.isEmpty || !shot.constraints.isEmpty || shot.dialogueCues.contains(where: { !$0.visemes.isEmpty }) {
             throw RenderError.unsupportedRequest("LTX currently supports a composed first frame and motion directions. Animated tracks, exposure timing, contact constraints, and viseme timing require a renderer that supports those controls; they will not be silently discarded.")
         }
+        if shot.layers.contains(where: { $0.isVisible && $0.depth != nil }) {
+            throw RenderError.unsupportedRequest("LTX 2.5 does not consume the attached depth map. Remove Depth for this motion render or choose a renderer that declares Depth support.")
+        }
     }
 
-    static func composedPrompt(for shot: Shot, style: StyleBible) -> String {
+    static func composedPrompt(for shot: Shot, project: RSSProject) -> String {
         let motion = shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerMotion = motion.lowercased()
         let requestsTravel = ["walk", "run", "step", "move forward", "걷", "뛰", "달리", "이동"].contains { lowerMotion.contains($0) }
@@ -156,6 +174,20 @@ public struct LTXVideoRenderer: ShotRenderer {
         if !shot.tracks.contains(where: { $0.target == .camera }) {
             safeguards.append("Keep the camera completely locked with no zoom, pan, tilt, or rotation.")
         }
+        for layer in shot.layers where layer.isVisible && layer.kind == .character {
+            guard let bibleID = layer.bibleID,
+                  let character = project.characters.first(where: { $0.id == bibleID }) else { continue }
+            let facts = ([character.description] + character.identityNotes + [character.appearance.hair, character.appearance.face, character.appearance.body] + character.appearance.accessories + character.costumes)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            safeguards.append("Character \(character.name), represented by layer \(layer.name): \(facts.joined(separator: "; ")). Keep this identity separate from every other character.")
+        }
+        for layer in shot.layers where layer.isVisible && layer.kind == .background {
+            guard let bibleID = layer.bibleID,
+                  let location = project.locations.first(where: { $0.id == bibleID }) else { continue }
+            let description = location.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            safeguards.append("Location \(location.name), represented by layer \(layer.name): \(description.isEmpty ? "preserve the supplied location design and layout" : description).")
+        }
         let beats = shot.performanceBeats.sorted { $0.frame < $1.frame }.compactMap { beat -> String? in
             let instruction = beat.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !instruction.isEmpty else { return nil }
@@ -167,13 +199,17 @@ public struct LTXVideoRenderer: ShotRenderer {
         } else {
             safeguards.append("Performance timing: \(beats.joined(separator: " "))")
         }
-        let styleNotes = style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let styleNotes = project.style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if !styleNotes.isEmpty { safeguards.append("Project style: \(styleNotes.joined(separator: "; ")).") }
-        if let profile = style.profile { safeguards.append(profile.promptFragment) }
+        if let profile = project.style.profile { safeguards.append(profile.promptFragment) }
         safeguards.append("Perform the PRIMARY ACTION exactly as directed: \(motion). Do not replace it with a different action.")
         safeguards.append("Every limb follows plausible anatomy. Keep hands, fingers, eyes, face, line work, colors, clothing details, and background stable without morphing, duplication, flicker, texture crawling, or frame-to-frame redesign.")
         safeguards.append("Silent visual shot without music, dialogue, or sound effects.")
         return safeguards.joined(separator: " ")
+    }
+
+    static func composedPrompt(for shot: Shot, style: StyleBible) -> String {
+        composedPrompt(for: shot, project: RSSProject(name: "Prompt", style: style, shots: [shot]))
     }
 
     static func writeFittedPNG(_ data: Data, to output: URL, width: Int, height: Int) throws {

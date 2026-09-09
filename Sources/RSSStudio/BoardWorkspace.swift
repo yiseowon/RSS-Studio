@@ -101,7 +101,7 @@ struct BoardWorkspace: View {
                             ForEach(project.characters) { character in
                                 Button(character.name) {
                                     let source = character.references.first { $0.approval == .approved }?.asset
-                                    project.shots[index].layers.insert(Layer(name: character.name, kind: .character, source: source, lockPolicy: .identity), at: 0)
+                                    project.shots[index].layers.insert(Layer(name: character.name, kind: .character, source: source, lockPolicy: .identity, bibleID: character.id), at: 0)
                                 }
                             }
                         }.disabled(project.characters.isEmpty)
@@ -109,7 +109,7 @@ struct BoardWorkspace: View {
                             ForEach(project.locations) { location in
                                 Button(location.name) {
                                     let source = location.references.first { $0.approval == .approved }?.asset
-                                    project.shots[index].layers.append(Layer(name: location.name, kind: .background, source: source, lockPolicy: .style))
+                                    project.shots[index].layers.append(Layer(name: location.name, kind: .background, source: source, lockPolicy: .style, bibleID: location.id))
                                 }
                             }
                         }.disabled(project.locations.isEmpty)

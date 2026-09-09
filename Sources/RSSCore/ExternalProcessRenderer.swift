@@ -78,6 +78,12 @@ public struct ExternalProcessRenderer: ShotRenderer {
         let packageURL = runDirectory.appending(path: "request.rssproject", directoryHint: .isDirectory)
         let planURL = runDirectory.appending(path: "render-plan.json")
         try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: true)
+        var completed = false
+        defer {
+            try? FileManager.default.removeItem(at: packageURL)
+            try? FileManager.default.removeItem(at: planURL)
+            if !completed { try? FileManager.default.removeItem(at: runDirectory) }
+        }
         try ProjectArchive(project: request.project, assets: request.assets).fileWrapper().write(to: packageURL, options: .atomic, originalContentsURL: nil)
         try JSONEncoder.rss.encode(RenderPlanCompiler().compile(request)).write(to: planURL, options: .atomic)
 
@@ -95,6 +101,7 @@ public struct ExternalProcessRenderer: ShotRenderer {
         guard FileManager.default.fileExists(atPath: outputURL.path) else {
             throw ExternalRendererError.missingOutput(outputURL.path)
         }
+        completed = true
         return RenderResult(rendererID: id, outputURL: outputURL, elapsed: started.duration(to: clock.now))
     }
 }

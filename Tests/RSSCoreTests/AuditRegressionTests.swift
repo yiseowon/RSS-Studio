@@ -89,22 +89,124 @@ import Testing
         identityNotes: ["star hair clip on the left"],
         appearance: .init(hair: "short red hair", face: "round green eyes")
     )
+    let secondCharacter = CharacterBible(name: "Ryo", identityNotes: ["short blue hair", "gold eyes"])
     let style = StyleBible(lineArt: .init(notes: "thin broken charcoal lines"))
     let prompt = ImageEditPromptCompiler().compile(
         direction: "sits at a classroom desk",
         canvas: .init(width: 1920, height: 1080),
         layerKind: .character,
         character: character,
+        secondaryCharacter: secondCharacter,
         style: style,
-        references: .init(identityImageNumber: 2, styleImageNumber: 3)
+        references: .init(identityImageNumber: 2, secondaryIdentityImageNumber: 3, styleImageNumber: 4)
     )
 
     #expect(prompt.contains("IMAGE 2 is an IDENTITY reference only"))
-    #expect(prompt.contains("IMAGE 3 is the authoritative STYLE reference only"))
+    #expect(prompt.contains("IMAGE 3 is a second IDENTITY reference only"))
+    #expect(prompt.contains("Ryo continuity: short blue hair; gold eyes"))
+    #expect(prompt.contains("IMAGE 4 is the authoritative STYLE reference only"))
     #expect(prompt.contains("star hair clip on the left"))
     #expect(prompt.contains("thin broken charcoal lines"))
     #expect(prompt.contains("Avoid generic AI-anime styling"))
     #expect(prompt.contains("never retain a portrait panel"))
+}
+
+@Test func bibleBindingsSurviveRenderPlansAndLimitTheirScope() throws {
+    let mina = CharacterBible(name: "Mina", description: "short red hair")
+    let unused = CharacterBible(name: "Unused")
+    let classroom = LocationBible(name: "Classroom", description: "sunlit desks")
+    let actor = Layer(name: "Actor", kind: .character, lockPolicy: .identity, bibleID: mina.id)
+    let background = Layer(name: "Set", kind: .background, lockPolicy: .style, bibleID: classroom.id)
+    let shot = Shot(name: "SH010", layers: [actor, background])
+    let project = RSSProject(name: "Bound", characters: [mina, unused], locations: [classroom], shots: [shot])
+
+    try project.validate()
+    let request = RenderRequest(project: project, shotID: shot.id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory)
+    let plan = try RenderPlanCompiler().compile(request)
+
+    #expect(plan.characters.map(\.id) == [mina.id])
+    #expect(plan.locations.map(\.id) == [classroom.id])
+    #expect(plan.layers[0].bibleID == mina.id)
+    #expect(RenderRequest(plan: plan, outputDirectory: FileManager.default.temporaryDirectory).project.shots[0].layers[0].bibleID == mina.id)
+    let prompt = LTXVideoRenderer.composedPrompt(for: shot, project: project)
+    #expect(prompt.contains("Character Mina"))
+    #expect(prompt.contains("Location Classroom"))
+}
+
+@Test func projectRejectsInvalidBibleAndTakeRelationships() {
+    let unknown = UUID()
+    var invalidBible = RSSProject.starter
+    invalidBible.shots[0].layers[0].bibleID = unknown
+    #expect(throws: (any Error).self) { try invalidBible.validate() }
+
+    let duplicateID = UUID()
+    let first = Shot(name: "SH010", takes: [Take(id: duplicateID, number: 1, rendererID: "test")])
+    let second = Shot(name: "SH020", takes: [Take(id: duplicateID, number: 1, rendererID: "test")])
+    #expect(throws: (any Error).self) { try RSSProject(name: "Duplicate", shots: [first, second]).validate() }
+
+    let promoted = Take(number: 1, rendererID: "test", status: .completed, isPromoted: true)
+    #expect(throws: (any Error).self) { try RSSProject(name: "Missing", shots: [Shot(name: "SH010", takes: [promoted])]).validate() }
+}
+
+@Test func selectedStillRendererCannotAcceptMotionOrDepth() async throws {
+    let router = RenderRouter()
+    await router.register(ManifestRenderer())
+    var project = RSSProject.starter
+    project.shots[0].motionPrompt = "blink"
+    project.shots[0].preferredRendererID = "local.manifest"
+    let request = RenderRequest(project: project, shotID: project.shots[0].id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory)
+    await #expect(throws: RenderError.self) { _ = try await router.renderer(for: request) }
+
+    var depthShot = Shot(name: "Depth", layers: [Layer(name: "Actor", kind: .character, source: .init(name: "Actor", relativePath: "Assets/a.png"), depth: .init(name: "Depth", relativePath: "Assets/d.png"))])
+    depthShot.motionPrompt = "blink"
+    #expect(throws: RenderError.self) { try LTXVideoRenderer.validateSupportedControls(depthShot) }
+}
+
+@Test func legacyJSONRejectsReferencesItCannotContain() throws {
+    var project = RSSProject.starter
+    project.shots[0].layers[0].source = AssetReference(name: "Missing", relativePath: "Assets/missing.png")
+    let wrapper = FileWrapper(regularFileWithContents: try JSONEncoder.rss.encode(project))
+    #expect(throws: ProjectStoreError.self) { try ProjectArchive(fileWrapper: wrapper) }
+}
+
+@Test func extractedTakeMediaIsOwnedByDocumentSession() throws {
+    let original = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mov")
+    try Data("take".utf8).write(to: original)
+    defer { try? FileManager.default.removeItem(at: original) }
+    var project = RSSProject.starter
+    project.shots[0].takes = [Take(number: 1, rendererID: "test", status: .completed, outputRelativePath: original.path)]
+    let wrapper = try ProjectArchive(project: project).fileWrapper()
+    var loaded: ProjectArchive? = try ProjectArchive(fileWrapper: wrapper)
+    let directory = try #require(loaded?.mediaSession?.directory)
+    #expect(FileManager.default.fileExists(atPath: directory.path))
+    loaded = nil
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
+}
+
+@Test func ltxRuntimeFallsBackToInstalledBackendWhenDevelopmentPathIsMissing() throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let installed = support.appending(path: "RSS Studio/Backends/LTX25MLX")
+    let executable = installed.appending(path: ".venv/bin/ltx-2-mlx")
+    let model = installed.appending(path: "model")
+    let ffmpeg = support.appending(path: "ffmpeg")
+    let gemma = support.appending(path: "gemma")
+    for file in [executable, model.appending(path: "transformer-distilled.safetensors"), model.appending(path: "spatial_upscaler_x2_v1_1.safetensors"), ffmpeg] {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+    }
+    try FileManager.default.createDirectory(at: gemma, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ffmpeg.path)
+
+    let runtime = LTXVideoRuntime.resolve(
+        environment: ["RSS_FFMPEG": ffmpeg.path, "RSS_LTX_GEMMA_CACHE": gemma.path],
+        applicationSupport: support,
+        developmentRoot: support.appending(path: "missing-source-tree")
+    )
+    #expect(runtime.executableURL == executable)
+    #expect(runtime.modelURL == model)
+    #expect(runtime.isReady)
 }
 
 @Test func productionStyleReferencesPreferSceneFramesAndRemoveDuplicates() {
