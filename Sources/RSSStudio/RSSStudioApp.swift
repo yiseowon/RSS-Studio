@@ -649,16 +649,17 @@ private struct EditWorkspace: View {
     @Binding var selection: SidebarSelection?
     @Binding var selectedTakeID: UUID?
     let openTake: () -> Void
+    @State private var hoveredShotID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sequence").font(.title2.weight(.semibold))
-                    Text("Arrange promoted Takes and review the full cut.").font(.caption).foregroundStyle(.secondary)
+                    Text("편집 시퀀스").font(.title2.weight(.semibold))
+                    Text("선택한 테이크를 샷 순서대로 확인합니다.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("\(project.shots.count) shots · \(totalDuration, specifier: "%.1f")s")
+                Text("샷 \(project.shots.count)개 · \(totalDuration, specifier: "%.1f")초")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             .padding(16)
@@ -674,33 +675,41 @@ private struct EditWorkspace: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("\(index + 1)  \(shot.name)").font(.caption.weight(.semibold))
                                     Spacer()
-                                    Text(shot.takes.contains(where: { $0.isPromoted }) ? "Promoted Take" : "No promoted Take")
+                                    Text(shot.exportablePromotedTake != nil ? "선택된 테이크" : "선택된 테이크 없음")
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 .padding(10)
                                 .frame(width: max(150, CGFloat(shot.frameCount) * 0.8), height: 92, alignment: .leading)
-                                .background(selection == .shot(shot.id) ? Color.accentColor.opacity(0.2) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                                .background(selection == .shot(shot.id) ? StudioTheme.raisedPanel : hoveredShotID == shot.id ? StudioTheme.raisedPanel.opacity(0.8) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(selection == .shot(shot.id) ? AnyShapeStyle(StudioTheme.prism) : AnyShapeStyle(Color.white.opacity(hoveredShotID == shot.id ? 0.12 : 0.05)), lineWidth: selection == .shot(shot.id) ? 1.5 : 1)
+                                }
                             }
                             .buttonStyle(.plain)
+                            .offset(y: hoveredShotID == shot.id ? -2 : 0)
+                            .shadow(color: hoveredShotID == shot.id ? StudioTheme.deepBlue.opacity(0.15) : .clear, radius: 10, y: 4)
+                            .animation(.easeOut(duration: 0.14), value: hoveredShotID)
+                            .onHover { hoveredShotID = $0 ? shot.id : nil }
                         }
                     }
                     Divider().frame(width: max(900, CGFloat(project.shots.reduce(0) { $0 + $1.frameCount }) * 0.8))
                     HStack(spacing: 3) {
                         ForEach(project.shots) { shot in
                             RoundedRectangle(cornerRadius: 4)
-                                .fill(shot.audioClips.isEmpty ? Color.secondary.opacity(0.12) : Color.green.opacity(0.35))
+                                .fill(shot.audioClips.isEmpty ? Color.secondary.opacity(0.12) : StudioTheme.accent.opacity(0.32))
                                 .frame(width: max(150, CGFloat(shot.frameCount) * 0.8), height: 48)
-                                .overlay(alignment: .leading) { Label(shot.audioClips.isEmpty ? "No audio" : "Audio", systemImage: "waveform").font(.caption).padding(8) }
+                                .overlay(alignment: .leading) { Label(shot.audioClips.isEmpty ? "오디오 없음" : "오디오", systemImage: "waveform").font(.caption).padding(8) }
                         }
                     }
                 }
                 .padding(20)
             }
             HStack {
-                Text("Select a shot to inspect its promoted Take.").font(.caption).foregroundStyle(.secondary)
+                Text("선택된 테이크를 확인할 샷을 고르세요.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Open Selected Take", systemImage: "play.rectangle", action: openTake)
-                    .buttonStyle(.borderedProminent)
+                Button("선택된 테이크 열기", systemImage: "play.rectangle", action: openTake)
+                    .buttonStyle(PrismProminentButtonStyle())
                     .disabled(selectedTakeID == nil)
             }
             .padding(12)
@@ -717,29 +726,30 @@ private struct DeliverWorkspace: View {
     let check: () -> Void
     let exportMovie: () -> Void
     let exportSubtitles: () -> Void
+    @State private var hoveredCard: String?
 
     var body: some View {
         ScrollView {
             HStack(alignment: .top, spacing: 16) {
-                deliverCard("Export Check", icon: "checklist") {
-                    readiness("Shots prepared", ready: !project.shots.isEmpty)
-                    readiness("Promoted Takes", ready: project.shots.allSatisfy { $0.exportablePromotedTake != nil })
-                    readiness("Audio", ready: project.shots.contains { !$0.audioClips.isEmpty })
-                    Button("Check Project", systemImage: "checkmark.seal", action: check)
+                deliverCard("출력 검사", icon: "checklist") {
+                    readiness("샷 준비", ready: !project.shots.isEmpty)
+                    readiness("선택된 테이크", ready: project.shots.allSatisfy { $0.exportablePromotedTake != nil })
+                    readiness("오디오", ready: project.shots.contains { !$0.audioClips.isEmpty })
+                    Button("프로젝트 검사", systemImage: "checkmark.seal", action: check)
                 }
-                deliverCard("Master Movie", icon: "film") {
-                    LabeledContent("Resolution", value: "\(project.canvas.width) × \(project.canvas.height)")
-                    LabeledContent("Frame Rate", value: "\(Int(project.frameRate.value)) fps")
-                    LabeledContent("Format", value: "QuickTime Movie")
-                    Button("Export Movie", systemImage: "square.and.arrow.up", action: exportMovie)
-                        .buttonStyle(.borderedProminent)
+                deliverCard("마스터 영상", icon: "film") {
+                    LabeledContent("해상도", value: "\(project.canvas.width) × \(project.canvas.height)")
+                    LabeledContent("프레임 속도", value: "\(Int(project.frameRate.value)) fps")
+                    LabeledContent("형식", value: "QuickTime 동영상")
+                    Button("영상 내보내기", systemImage: "square.and.arrow.up", action: exportMovie)
+                        .buttonStyle(PrismProminentButtonStyle())
                         .controlSize(.large)
                         .disabled(isBusy)
                 }
-                deliverCard("Subtitles", icon: "captions.bubble") {
-                    Text("Export dialogue cues as an SRT subtitle file.").foregroundStyle(.secondary)
-                    LabeledContent("Dialogue cues", value: "\(project.shots.reduce(0) { $0 + $1.dialogueCues.count })")
-                    Button("Export SRT", systemImage: "captions.bubble", action: exportSubtitles)
+                deliverCard("자막", icon: "captions.bubble") {
+                    Text("대사 큐를 SRT 자막 파일로 내보냅니다.").foregroundStyle(.secondary)
+                    LabeledContent("대사 큐", value: "\(project.shots.reduce(0) { $0 + $1.dialogueCues.count })개")
+                    Button("SRT 내보내기", systemImage: "captions.bubble", action: exportSubtitles)
                         .controlSize(.large)
                         .disabled(isBusy)
                 }
@@ -755,15 +765,24 @@ private struct DeliverWorkspace: View {
 
     private func deliverCard<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label(title, systemImage: icon).font(.title3.weight(.semibold))
+            Label(title, systemImage: icon)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(hoveredCard == title ? AnyShapeStyle(StudioTheme.prism) : AnyShapeStyle(Color.primary))
             Divider()
             content()
             Spacer(minLength: 0)
         }
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
+        .background(hoveredCard == title ? StudioTheme.raisedPanel : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(hoveredCard == title ? AnyShapeStyle(StudioTheme.prism) : AnyShapeStyle(Color(nsColor: .separatorColor)), lineWidth: hoveredCard == title ? 1.5 : 1)
+        }
+        .offset(y: hoveredCard == title ? -2 : 0)
+        .shadow(color: hoveredCard == title ? StudioTheme.deepBlue.opacity(0.14) : .clear, radius: 12, y: 5)
+        .animation(.easeOut(duration: 0.14), value: hoveredCard)
+        .onHover { hoveredCard = $0 ? title : nil }
     }
 }
 
@@ -778,7 +797,7 @@ private struct StudioTaskProgressView: View {
                     Label(task.title, systemImage: "gearshape.2.fill")
                         .font(.callout.weight(.semibold))
                     Spacer()
-                    Text("Elapsed \(Self.duration(Int(elapsed)))")
+                    Text("경과 \(Self.duration(Int(elapsed)))")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -799,7 +818,7 @@ private struct StudioTaskProgressView: View {
     }
 
     private static func duration(_ seconds: Int) -> String {
-        seconds >= 60 ? "\(Int(ceil(Double(seconds) / 60))) min" : "\(seconds) sec"
+        seconds >= 60 ? "\(Int(ceil(Double(seconds) / 60)))분" : "\(seconds)초"
     }
 }
 
@@ -1996,139 +2015,164 @@ private struct TakeRow: View {
     let isRetaking: Bool
     let qualityStandard: TakeQualityStandard
     let allowsCompositionChange: Bool
+    @State private var isHovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: isSelected ? "play.circle.fill" : take.isPromoted ? "star.fill" : statusIcon)
                     .font(.title3)
-                    .foregroundStyle(isSelected ? .blue : take.isPromoted ? .yellow : .secondary)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(StudioTheme.prism) : take.isPromoted ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(Color.secondary))
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text("Take \(take.number)").font(.headline)
+                        Text("테이크 \(take.number)").font(.headline)
                         if take.isPromoted {
-                            Text("SELECTED").font(.caption2.bold()).foregroundStyle(.yellow)
+                            Text("선택됨").font(.caption2.bold()).foregroundStyle(StudioTheme.ice)
                         }
                     }
-                    Text("\(rendererName) · \(take.status.rawValue.capitalized)")
+                    Text("\(rendererName) · \(takeStatusName)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if take.status == .completed, let path = take.outputRelativePath {
                     if isPlayableMovie(path) {
-                        Button("Review", systemImage: "play.fill") { preview() }
-                            .buttonStyle(.borderedProminent)
+                        Button("검토", systemImage: "play.fill") { preview() }
+                            .buttonStyle(PrismProminentButtonStyle())
                     } else {
-                        Button("Open", systemImage: "doc") { NSWorkspace.shared.open(URL(filePath: path)) }
+                        Button("열기", systemImage: "doc") { NSWorkspace.shared.open(URL(filePath: path)) }
                     }
                 }
                 if take.status == .failed {
-                    Button("Retry", systemImage: "arrow.clockwise") { retry() }
+                    Button("재시도", systemImage: "arrow.clockwise") { retry() }
                         .disabled(take.renderPlan == nil || isRetaking)
                 }
                 Menu {
                     if take.status == .completed, let path = take.outputRelativePath {
                         if isPlayableMovie(path) {
-                            Button("Compare with Current", systemImage: "rectangle.split.2x1", action: compare)
+                            Button("현재 테이크와 비교", systemImage: "rectangle.split.2x1", action: compare)
                                 .disabled(isSelected)
                         }
-                        Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
-                        Button("Select Take", systemImage: "star", action: promote)
+                        Button("Finder에서 보기", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
+                        Button("테이크 선택", systemImage: "star", action: promote)
                             .disabled(take.isPromoted)
-                        Button("Create Variation", systemImage: "arrow.clockwise", action: retake)
+                        Button("변형 생성", systemImage: "arrow.clockwise", action: retake)
                             .disabled(take.renderPlan == nil || isRetaking)
-                        Button("Retake Selected Range", systemImage: "timeline.selection", action: patch)
+                        Button("선택 구간 재생성", systemImage: "timeline.selection", action: patch)
                             .disabled(take.renderPlan == nil || isRetaking)
-                        Button("Analyze Motion", systemImage: "waveform.path.ecg", action: analyze)
+                        Button("움직임 분석", systemImage: "waveform.path.ecg", action: analyze)
                     }
                     Divider()
-                    Button("Delete Take", systemImage: "trash", role: .destructive, action: delete)
+                    Button("테이크 삭제", systemImage: "trash", role: .destructive, action: delete)
                         .disabled(take.status == .rendering)
                 } label: {
                     Image(systemName: "ellipsis")
                         .frame(width: 24, height: 24)
                 }
                 .menuStyle(.borderlessButton)
-                .help("More Take actions")
+                .help("테이크 작업 더 보기")
             }
-            TextField("Take notes", text: $take.notes)
+            TextField("테이크 메모", text: $take.notes)
                 .textFieldStyle(.roundedBorder)
             if take.status == .completed {
-                Button(take.isPromoted ? "Selected Take" : "Select Take", systemImage: "star", action: promote)
+                Button(take.isPromoted ? "선택된 테이크" : "테이크 선택", systemImage: "star", action: promote)
                     .disabled(take.isPromoted)
             }
             if let plan = take.renderPlan {
-                Text("\(plan.quality.rawValue.capitalized) · \((plan.motionQuality ?? .balanced).rawValue.capitalized) · seed \(plan.motionSeed ?? 0) · \(plan.frameCount) frames · \(plan.layers.count) layers")
+                Text("\(plan.quality == .preview ? "프리뷰" : "최종") · \(motionQualityName(plan.motionQuality ?? .balanced)) · 시드 \(plan.motionSeed ?? 0) · \(plan.frameCount)프레임 · 레이어 \(plan.layers.count)개")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if take.rendererID == "local.metal-compositor",
                take.renderPlan?.motionPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                Label("Static layer preview — motion was not generated", systemImage: "exclamationmark.triangle.fill")
+                Label("정적 레이어 프리뷰 — 움직임이 생성되지 않았습니다", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(.orange)
             } else if take.rendererID == "local.ltx-2.5-mlx", take.status == .completed {
-                Label("Generated motion Take", systemImage: "checkmark.circle.fill")
+                Label("움직임 생성 테이크", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(.green)
             }
             if let report = take.qualityReport {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
-                        qualityLabel(report.hasVisibleMotion(for: qualityStandard), good: "Motion detected", bad: "Mostly still", goodIcon: "figure.walk.motion", badIcon: "pause.circle.fill")
-                        qualityLabel(!report.hasFlickerRisk(for: qualityStandard), good: "Stable brightness", bad: "Flicker risk", goodIcon: "sun.max.fill", badIcon: "bolt.trianglebadge.exclamationmark.fill")
+                        qualityLabel(report.hasVisibleMotion(for: qualityStandard), good: "움직임 감지", bad: "대부분 정지", goodIcon: "figure.walk.motion", badIcon: "pause.circle.fill")
+                        qualityLabel(!report.hasFlickerRisk(for: qualityStandard), good: "밝기 안정", bad: "깜빡임 위험", goodIcon: "sun.max.fill", badIcon: "bolt.trianglebadge.exclamationmark.fill")
                     }
                     HStack(spacing: 12) {
                         if allowsCompositionChange {
-                            Label("Directed camera", systemImage: "camera.fill").foregroundStyle(.secondary)
+                            Label("연출된 카메라", systemImage: "camera.fill").foregroundStyle(.secondary)
                         } else {
-                            qualityLabel(!report.hasCompositionDrift(for: qualityStandard), good: "Framing stable", bad: "Framing drift", goodIcon: "viewfinder", badIcon: "rectangle.badge.exclamationmark")
+                            qualityLabel(!report.hasCompositionDrift(for: qualityStandard), good: "구도 안정", bad: "구도 흔들림", goodIcon: "viewfinder", badIcon: "rectangle.badge.exclamationmark")
                         }
-                        qualityLabel(!report.hasSubjectDrift(for: qualityStandard), good: "Subject stable", bad: "Subject drift", goodIcon: "person.crop.rectangle", badIcon: "person.crop.rectangle.badge.exclamationmark")
+                        qualityLabel(!report.hasSubjectDrift(for: qualityStandard), good: "인물 안정", bad: "인물 흔들림", goodIcon: "person.crop.rectangle", badIcon: "person.crop.rectangle.badge.exclamationmark")
                         Spacer()
-                        Text("Still \(Int((report.stillFrameRatio * 100).rounded()))%").foregroundStyle(.secondary)
+                        Text("정지 \(Int((report.stillFrameRatio * 100).rounded()))%").foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption.weight(.medium))
                 if (!report.passes(qualityStandard, allowsCompositionChange: allowsCompositionChange) || take.identityReport?.suggestsReview == true), take.renderPlan != nil {
-                    Button("Improve & Create New Take", systemImage: "wand.and.stars", action: improve)
-                        .buttonStyle(.borderedProminent)
+                    Button("보정해 새 테이크 생성", systemImage: "wand.and.stars", action: improve)
+                        .buttonStyle(PrismProminentButtonStyle())
                         .disabled(isRetaking)
                 }
                 if let count = report.issueFrames?.count, count > 0 {
-                    Label("\(count) timeline issue markers", systemImage: "exclamationmark.diamond.fill")
+                    Label("타임라인 문제 표시 \(count)개", systemImage: "exclamationmark.diamond.fill")
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
             if take.parentTakeID != nil {
-                Label("Derived from an earlier take", systemImage: "arrow.triangle.branch")
+                Label("이전 테이크에서 파생됨", systemImage: "arrow.triangle.branch")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let range = take.patchedRange {
-                Label("Replaced F\(range.start + 1)–F\(range.end + 1)", systemImage: "timeline.selection")
+                Label("F\(range.start + 1)–F\(range.end + 1) 교체됨", systemImage: "timeline.selection")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let continuity = take.patchContinuity {
-                Label(continuity.hasVisibleSeam ? "Edit boundary may jump" : "Edit boundaries stable", systemImage: continuity.hasVisibleSeam ? "waveform.path.badge.exclamationmark" : "checkmark.seal.fill")
+                Label(continuity.hasVisibleSeam ? "편집 경계가 튈 수 있음" : "편집 경계 안정", systemImage: continuity.hasVisibleSeam ? "waveform.path.badge.exclamationmark" : "checkmark.seal.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(continuity.hasVisibleSeam ? .orange : .green)
             }
             if let identity = take.identityReport {
-                Label("Whole-frame similarity: \(identity.maximumTemporalDistance, specifier: "%.2f") · review visually", systemImage: "eye")
+                Label("전체 프레임 유사도: \(identity.maximumTemporalDistance, specifier: "%.2f") · 눈으로 확인 필요", systemImage: "eye")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
         }
         .padding(12)
-        .background(isSelected ? Color.accentColor.opacity(0.10) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor.opacity(0.5) : Color(nsColor: .separatorColor)))
+        .background(isSelected ? StudioTheme.raisedPanel : isHovering ? StudioTheme.raisedPanel.opacity(0.8) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isSelected ? AnyShapeStyle(StudioTheme.prism) : AnyShapeStyle(Color.white.opacity(isHovering ? 0.12 : 0.05)), lineWidth: isSelected ? 1.5 : 1)
+        }
+        .offset(y: isHovering ? -1 : 0)
+        .shadow(color: isHovering ? StudioTheme.deepBlue.opacity(0.13) : .clear, radius: 10, y: 4)
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .onHover { isHovering = $0 }
     }
 
     private var rendererName: String {
         switch take.rendererID {
         case "local.ltx-2.5-mlx": "LTX 2.5"
-        case "local.metal-compositor": "Layer Preview"
-        case "local.manifest": "Render Plan"
-        case "automatic", "pending": "Automatic"
+        case "local.metal-compositor": "레이어 프리뷰"
+        case "local.manifest": "렌더 계획"
+        case "automatic", "pending": "자동"
         default: take.rendererID
+        }
+    }
+
+    private var takeStatusName: String {
+        switch take.status {
+        case .queued: "대기 중"
+        case .rendering: "렌더 중"
+        case .completed: "완료"
+        case .failed: "실패"
+        }
+    }
+
+    private func motionQualityName(_ quality: VideoGenerationQuality) -> String {
+        switch quality {
+        case .fast: "빠르게"
+        case .balanced: "균형"
+        case .high: "고품질"
         }
     }
 
@@ -2163,7 +2207,7 @@ private struct ResultPlayerView: View {
             HStack {
                 Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Button("Show in Finder", systemImage: "folder") {
+                Button("Finder에서 보기", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }
@@ -2617,7 +2661,7 @@ struct ExposureEditor: View {
                                 if issueFrames.contains(frame) { Capsule().fill(.red).frame(width: 6, height: 3) }
                                 else if dialogueStarts.contains(frame) { Circle().fill(.cyan).frame(width: 5, height: 5) }
                                 Spacer()
-                                if visemeFrames.contains(frame) { Circle().fill(.pink).frame(width: 5, height: 5) }
+                                if visemeFrames.contains(frame) { Circle().fill(StudioTheme.ice).frame(width: 5, height: 5) }
                             }
                             .padding(.vertical, 2)
                         }

@@ -10,12 +10,13 @@ enum StudioTheme {
     static let panel = Color(red: 0.090, green: 0.098, blue: 0.110)
     static let raisedPanel = Color(red: 0.118, green: 0.125, blue: 0.142)
     static let separator = Color(red: 0.169, green: 0.184, blue: 0.204)
-    static let accent = Color(red: 0.42, green: 0.72, blue: 0.96)
-    static let violet = Color(red: 0.64, green: 0.48, blue: 0.98)
-    static let pink = Color(red: 0.96, green: 0.43, blue: 0.73)
-    static let prism = LinearGradient(colors: [accent, violet, pink], startPoint: .leading, endPoint: .trailing)
+    static let accent = Color(red: 0.31, green: 0.68, blue: 0.98)
+    static let ice = Color(red: 0.68, green: 0.88, blue: 1.0)
+    static let highlight = Color(red: 0.94, green: 0.98, blue: 1.0)
+    static let deepBlue = Color(red: 0.18, green: 0.48, blue: 0.92)
+    static let prism = LinearGradient(colors: [highlight, ice, accent, deepBlue], startPoint: .leading, endPoint: .trailing)
     static let prismSubtle = LinearGradient(
-        colors: [accent.opacity(0.18), violet.opacity(0.13), pink.opacity(0.09)],
+        colors: [highlight.opacity(0.11), ice.opacity(0.14), accent.opacity(0.10)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -207,7 +208,7 @@ struct PrismProminentButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .frame(minHeight: 30)
             .background(StudioTheme.prism.opacity(isEnabled ? 1 : 0.3), in: RoundedRectangle(cornerRadius: 7))
-            .shadow(color: StudioTheme.violet.opacity(configuration.isPressed ? 0.08 : 0.22), radius: configuration.isPressed ? 2 : 8, y: 3)
+            .shadow(color: StudioTheme.deepBlue.opacity(configuration.isPressed ? 0.08 : 0.22), radius: configuration.isPressed ? 2 : 8, y: 3)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }

@@ -68,7 +68,7 @@ struct BoardWorkspace: View {
                         }
                         .buttonStyle(.plain)
                         .offset(y: hoveredShotID == shot.id ? -2 : 0)
-                        .shadow(color: hoveredShotID == shot.id ? StudioTheme.violet.opacity(0.15) : .clear, radius: 10, y: 4)
+                        .shadow(color: hoveredShotID == shot.id ? StudioTheme.deepBlue.opacity(0.15) : .clear, radius: 10, y: 4)
                         .animation(.easeOut(duration: 0.14), value: hoveredShotID)
                         .onHover { hoveredShotID = $0 ? shot.id : nil }
                         .simultaneousGesture(TapGesture(count: 2).onEnded { selection = .shot(shot.id); openShot() })
