@@ -5,6 +5,18 @@ import CoreImage
 import Testing
 @testable import RSSCore
 
+private struct TestVideoFinisher: VideoFinisher {
+    let id = "test.finisher"
+    let displayName = "Test Finisher"
+    let markerURL: URL
+
+    func finish(_ request: VideoFinishRequest) throws {
+        try FileManager.default.createDirectory(at: request.outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("ran".utf8).write(to: markerURL)
+        try Data("finished".utf8).write(to: request.outputURL)
+    }
+}
+
 @Test func videoQualityAnalysisDistinguishesStillMotionAndFlicker() {
     let still = VideoQualityAnalyzer.analyze(luminanceSamples: Array(repeating: Array(repeating: 0.4, count: 16), count: 5))
     #expect(!still.hasVisibleMotion)
@@ -707,6 +719,36 @@ import Testing
     #expect(fitted?.pixelsWide == 512)
     #expect(fitted?.pixelsHigh == 320)
     #expect(!FileManager.default.fileExists(atPath: result.outputURL.deletingLastPathComponent().appending(path: "generated.mp4").path))
+}
+
+@Test func ltxFinalRunsConfiguredVideoFinisher() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = root.appending(path: "model")
+    let gemma = root.appending(path: "gemma")
+    try FileManager.default.createDirectory(at: model, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: gemma, withIntermediateDirectories: true)
+    try Data().write(to: model.appending(path: "transformer-distilled.safetensors"))
+    try Data().write(to: model.appending(path: "spatial_upscaler_x2_v1_1.safetensors"))
+    let executable = root.appending(path: "ltx")
+    try Data("#!/bin/sh\nfor last; do :; done\nprintf raw > \"$last\"\n".utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+    let source = AssetReference(name: "Frame", relativePath: "Assets/frame.png")
+    var shot = Shot(name: "Final", layers: [Layer(name: "Frame", kind: .character, source: source)])
+    shot.motionPrompt = "blink once"
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 9, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let image = bitmap.representation(using: .png, properties: [:])!
+    let marker = root.appending(path: "finisher-ran")
+    let request = RenderRequest(project: RSSProject(name: "Final", shots: [shot]), shotID: shot.id, quality: .final, outputDirectory: root.appending(path: "output"), assets: ["frame.png": image])
+    let runtime = LTXVideoRuntime(executableURL: executable, modelURL: model, ffmpegURL: executable, gemmaCacheURL: gemma)
+    let renderer = LTXVideoRenderer(runtime: runtime, finalFinisher: TestVideoFinisher(markerURL: marker))
+
+    let result = try await renderer.render(request)
+
+    #expect(result.finisherID == "test.finisher")
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+    #expect(try Data(contentsOf: result.outputURL) == Data("finished".utf8))
 }
 
 @Test func ltxAutomaticallyProtectsTwoDimensionalStyleAndSilencesOutput() {

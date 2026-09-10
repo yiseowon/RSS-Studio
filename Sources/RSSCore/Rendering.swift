@@ -32,9 +32,10 @@ public struct LayerRenderInstruction: Codable, Hashable, Sendable, Identifiable 
     public var mask: AssetReference?
     public var depth: AssetReference?
     public var bibleID: UUID?
+    public var secondaryBibleID: UUID?
 
     public var layer: Layer {
-        Layer(id: layerID, name: layerName, kind: kind, source: source, lockPolicy: lockPolicy, opacity: opacity, mask: mask, depth: depth, bibleID: bibleID)
+        Layer(id: layerID, name: layerName, kind: kind, source: source, lockPolicy: lockPolicy, opacity: opacity, mask: mask, depth: depth, bibleID: bibleID, secondaryBibleID: secondaryBibleID)
     }
 }
 
@@ -70,9 +71,10 @@ public struct RenderPlanCompiler: Sendable {
         let visibleLayers = shot.layers.filter(\.isVisible)
         let instructions = visibleLayers.map { layer in
             let bibleID = resolvedBibleID(for: layer, in: request.project)
-            return LayerRenderInstruction(layerID: layer.id, layerName: layer.name, kind: layer.kind, lockPolicy: layer.lockPolicy, opacity: layer.opacity, mode: mode(for: layer.lockPolicy), source: layer.source, mask: layer.mask, depth: layer.depth, bibleID: bibleID)
+            return LayerRenderInstruction(layerID: layer.id, layerName: layer.name, kind: layer.kind, lockPolicy: layer.lockPolicy, opacity: layer.opacity, mode: mode(for: layer.lockPolicy), source: layer.source, mask: layer.mask, depth: layer.depth, bibleID: bibleID, secondaryBibleID: layer.secondaryBibleID)
         }
         let characterIDs = Set(instructions.filter { $0.kind == .character }.compactMap(\.bibleID))
+            .union(instructions.filter { $0.kind == .character }.compactMap(\.secondaryBibleID))
             .union(shot.dialogueCues.compactMap(\.characterID))
         let hasUnboundCharacter = instructions.contains { $0.kind == .character && $0.bibleID == nil }
         let locationIDs = Set(instructions.filter { $0.kind == .background }.compactMap(\.bibleID))
@@ -184,11 +186,13 @@ public struct RenderResult: Sendable {
     public var rendererID: String
     public var outputURL: URL
     public var elapsed: Duration
+    public var finisherID: String?
 
-    public init(rendererID: String, outputURL: URL, elapsed: Duration) {
+    public init(rendererID: String, outputURL: URL, elapsed: Duration, finisherID: String? = nil) {
         self.rendererID = rendererID
         self.outputURL = outputURL
         self.elapsed = elapsed
+        self.finisherID = finisherID
     }
 }
 

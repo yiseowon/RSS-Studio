@@ -274,8 +274,10 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
     /// The CharacterBible or LocationBible represented by this layer. The layer kind
     /// determines which collection owns the identifier.
     public var bibleID: UUID?
+    /// A second CharacterBible represented inside the same composed character image.
+    public var secondaryBibleID: UUID?
 
-    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil, imageEditRecipe: ImageEditRecipe? = nil, bibleID: UUID? = nil) {
+    public init(id: UUID = UUID(), name: String, kind: LayerKind, source: AssetReference? = nil, lockPolicy: LockPolicy = .free, isVisible: Bool = true, opacity: Double = 1, mask: AssetReference? = nil, depth: AssetReference? = nil, maskPoints: [MaskPoint] = [], approval: ReferenceApproval? = nil, imageEditRecipe: ImageEditRecipe? = nil, bibleID: UUID? = nil, secondaryBibleID: UUID? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -289,9 +291,10 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         self.approval = approval
         self.imageEditRecipe = imageEditRecipe
         self.bibleID = bibleID
+        self.secondaryBibleID = secondaryBibleID
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval, imageEditRecipe, bibleID }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, source, lockPolicy, isVisible, opacity, mask, depth, maskPoints, approval, imageEditRecipe, bibleID, secondaryBibleID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -308,6 +311,7 @@ public struct Layer: Codable, Hashable, Sendable, Identifiable {
         approval = try values.decodeIfPresent(ReferenceApproval.self, forKey: .approval)
         imageEditRecipe = try values.decodeIfPresent(ImageEditRecipe.self, forKey: .imageEditRecipe)
         bibleID = try values.decodeIfPresent(UUID.self, forKey: .bibleID)
+        secondaryBibleID = try values.decodeIfPresent(UUID.self, forKey: .secondaryBibleID)
     }
 }
 
@@ -597,12 +601,14 @@ public struct PerformanceBeat: Codable, Hashable, Sendable, Identifiable {
     public var frame: Int
     public var kind: PerformanceBeatKind
     public var instruction: String
+    public var characterBibleID: UUID?
 
-    public init(id: UUID = UUID(), frame: Int, kind: PerformanceBeatKind, instruction: String) {
+    public init(id: UUID = UUID(), frame: Int, kind: PerformanceBeatKind, instruction: String, characterBibleID: UUID? = nil) {
         self.id = id
         self.frame = frame
         self.kind = kind
         self.instruction = instruction
+        self.characterBibleID = characterBibleID
     }
 }
 
@@ -716,7 +722,7 @@ public struct Shot: Codable, Hashable, Sendable, Identifiable {
             motionPrompt: motionPrompt,
             motionSeed: motionSeed,
             motionQuality: motionQuality,
-            performanceBeats: performanceBeats.map { PerformanceBeat(frame: $0.frame, kind: $0.kind, instruction: $0.instruction) },
+            performanceBeats: performanceBeats.map { PerformanceBeat(frame: $0.frame, kind: $0.kind, instruction: $0.instruction, characterBibleID: $0.characterBibleID) },
             preferredRendererID: preferredRendererID,
             qualityStandard: qualityStandard
         )
@@ -901,13 +907,20 @@ public extension RSSProject {
             let layerIDs = Set(shot.layers.map(\.id))
             let characterIDs = Set(characters.map(\.id))
             let locationIDs = Set(locations.map(\.id))
+            guard shot.performanceBeats.allSatisfy({ $0.characterBibleID.map(characterIDs.contains) ?? true }) else {
+                throw ProjectValidationError.invalidData("Performance beat references an unknown character Bible")
+            }
             guard shot.layers.allSatisfy({ layer in
-                guard let bibleID = layer.bibleID else { return true }
-                switch layer.kind {
-                case .character: return characterIDs.contains(bibleID)
-                case .background: return locationIDs.contains(bibleID)
-                case .prop, .effect, .adjustment: return false
+                if let bibleID = layer.bibleID {
+                    switch layer.kind {
+                    case .character where !characterIDs.contains(bibleID): return false
+                    case .background where !locationIDs.contains(bibleID): return false
+                    case .prop, .effect, .adjustment: return false
+                    default: break
+                    }
                 }
+                guard let secondary = layer.secondaryBibleID else { return true }
+                return layer.kind == .character && layer.bibleID != nil && secondary != layer.bibleID && characterIDs.contains(secondary)
             }) else {
                 throw ProjectValidationError.invalidData("A layer in \(shot.name) has an invalid Character or Location Bible link.")
             }

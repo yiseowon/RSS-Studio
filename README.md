@@ -29,6 +29,7 @@ RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메�
 
 - 샷 추가·복제·삭제와 2~10초 길이 설정
 - Character, Background, Prop, Effect 레이어
+- 한 장면 이미지에 들어간 주·보조 캐릭터 Bible 연결과 개별 정체성 프롬프트
 - 이미지·오디오 가져오기
 - 위치, 크기, 회전, 불투명도 키프레임과 hold/linear/ease 보간
 - Camera, World Time, Layer 트랙
@@ -36,13 +37,14 @@ RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메�
 - foreground/background 점과 add/erase 브러시를 이용한 마스크 입력
 - SAM 2.1 MLX 캐릭터 분리
 - Depth Anything V2 Core ML 깊이맵 생성과 오버레이
-- 접촉 제약, 연기 비트, 대사 큐, 간단한 립싱크 데이터
+- 시간대별 접촉 가이드, 캐릭터별 연기 비트, 대사 큐, 간단한 립싱크 데이터
 
 ### 생성과 렌더
 
 - Qwen Image Edit 2511 MLX 이미지 편집: 빠른 4-bit와 Final용 8-bit 경로
 - 세로 레퍼런스를 16:9 샷 캔버스에 준비하고 생성 결과 크기를 검증
 - LTX 2.5 MLX 첫 프레임 기반 영상 생성
+- Final 렌더용 Real-ESRGAN MLX 애니 영상 선화 복원과 1080p 마감
 - Core Image/Metal 레이어 합성 및 HEVC `.mov` 출력
 - 프리뷰와 최종 렌더 분리
 - 진행 상태, 현재 작업, 예상 잔여 시간 표시
@@ -71,12 +73,12 @@ RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메�
 
 1. **PROJECT**에서 Character/Location/Style Bible을 만들고 레퍼런스를 추가합니다.
 2. **BOARD**에서 샷을 추가하고 순서를 잡습니다.
-3. **SHOT**에서 이미지와 오디오를 가져오고 레이어 종류와 LockPolicy를 정합니다.
+3. **SHOT**에서 이미지와 오디오를 가져오고 레이어 종류와 LockPolicy를 정합니다. 두 인물이 함께 있는 이미지라면 주 캐릭터와 `함께 있는 캐릭터`를 각각 연결합니다.
 4. **EDIT**에서 Direction에 인물, 행동, 속도, 감정을 구체적으로 적습니다. Motion Beat와 카메라 키프레임, Exposure를 필요한 프레임에 추가합니다.
 5. **REVIEW**에서 `Create Preview`로 동작을 확인합니다. 결과가 괜찮으면 Take를 승인하거나 승격하고 `Create Final`을 실행합니다.
 6. **DELIVER**에서 샷별 승격 Take를 검사한 뒤 전체 시퀀스와 자막을 출력합니다.
 
-프로젝트는 macOS 문서 방식으로 저장됩니다. `⌘S`를 누르고 `.rssproject` 위치를 지정하면 이후 변경 사항이 같은 패키지에 저장됩니다. 생성된 Take도 패키지의 `Takes/`에 함께 들어갑니다.
+프로젝트는 macOS 문서 방식으로 저장됩니다. `⌘S`, **파일 → 저장**, 또는 상단 저장 아이콘을 누르고 `.rssproject` 위치를 지정하면 이후 변경 사항이 같은 패키지에 저장됩니다. 생성된 Take도 패키지의 `Takes/`에 함께 들어갑니다.
 
 더 자세한 조작 순서는 [실전 사용설명서](docs/RSS-Studio-%EC%8B%A4%EC%A0%84-%EC%82%AC%EC%9A%A9%EC%84%A4%EB%AA%85%EC%84%9C.md)를 참고하세요.
 
@@ -175,6 +177,16 @@ export RSS_FFMPEG=/opt/homebrew/bin/ffmpeg
 export RSS_LTX_GEMMA_CACHE=/path/to/models--mlx-community--gemma-3-12b-it-4bit
 ```
 
+### Real-ESRGAN MLX 애니 영상 마감
+
+Final 렌더는 LTX가 만든 프레임을 프로젝트 해상도로 출력하기 전에 `realesr-animevideov3` MLX 모델로 선화와 디테일을 복원합니다. 앱의 **설정 → 애니 영상 Final 마감**에서 설치와 준비 상태를 확인할 수 있습니다. 직접 설치하려면 다음 명령을 실행합니다.
+
+```sh
+./Backends/RealESRGANMLX/setup.sh
+```
+
+기본 설치 위치는 `~/Library/Application Support/RSS Studio/Backends/RealESRGANMLX`입니다. 설치되지 않은 Mac에서도 Final 렌더는 Lanczos 1080p 출력으로 완료되며, 사용한 마감 경로는 Take 메모에 기록됩니다. Real-ESRGAN은 프레임별 복원 단계이므로 얼굴이나 손의 시간축 변형 자체를 고치는 모델은 아닙니다. 장기적으로 SeedVR2 계열을 같은 `VideoFinisher` 경계에 추가할 수 있습니다.
+
 ## 데이터와 렌더러 구조
 
 `RSSCore`는 SwiftUI 화면이나 특정 모델에 의존하지 않습니다.
@@ -212,6 +224,7 @@ swift test
 ```sh
 RSS_LIVE_HITORI=1 swift test --filter HitoriLiveGenerationTests
 RSS_ONE_NOTE=1 swift test --filter OneNoteProductionTests
+RSS_LIVE_FINISH=1 swift test --filter realESRGANMLXVideoFinishing
 ```
 
 이 검사는 로컬 모델, 충분한 저장 공간과 긴 실행 시간이 필요하며 결과물을 `work/` 아래에 만듭니다.
@@ -229,6 +242,7 @@ RSS_ONE_NOTE=1 swift test --filter OneNoteProductionTests
 ## 현재 한계
 
 - LTX 기반 영상의 얼굴, 손, 선화와 다인물 정체성은 샷에 따라 흔들릴 수 있습니다.
+- Real-ESRGAN MLX 마감은 선화와 프레임 디테일을 개선하지만 LTX에서 이미 발생한 잘못된 동작이나 인물 변형을 되돌리지는 못합니다.
 - Style Bible과 레퍼런스 조건은 생성 프롬프트와 입력을 강화하지만, 현재 앱 안에서 별도 LoRA를 학습하지는 않습니다.
 - Style Bible의 텍스트 규칙은 자동 적용되지만, 작화 이미지는 장면 내용이 섞이는 것을 막기 위해 사용자가 `Drawing Look`에서 직접 고른 경우에만 생성 모델에 전달됩니다.
 - `HARD_PIXEL`, 복잡한 animated layer, contact constraint를 영상 생성 백엔드가 보장하지 못하는 경우 해당 요청은 거부됩니다.

@@ -47,6 +47,14 @@ extension FocusedValues {
 struct WorkspaceCommands: Commands {
     @FocusedBinding(\.workspaceSelection) private var workspace
     var body: some Commands {
+        CommandGroup(replacing: .saveItem) {
+            Button("저장") { saveCurrentDocument() }
+                .keyboardShortcut("s", modifiers: .command)
+            Button("다른 이름으로 저장…") {
+                NSApp.sendAction(#selector(NSDocument.saveAs(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("S", modifiers: [.command, .shift])
+        }
         CommandMenu("작업 공간") {
             ForEach(ProductionWorkspace.allCases, id: \.self) { item in
                 Button(item.rawValue) { workspace = item }.disabled(workspace == nil)
@@ -82,6 +90,8 @@ struct StudioWorkspaceBar: View {
                 .help("실행 취소 · Command-Z").accessibilityLabel("실행 취소")
             Button { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) } label: { Image(systemName: "arrow.uturn.forward") }
                 .help("다시 실행 · Shift-Command-Z").accessibilityLabel("다시 실행")
+            Button(action: saveCurrentDocument) { Image(systemName: "square.and.arrow.down") }
+                .help("프로젝트 저장 · Command-S").accessibilityLabel("프로젝트 저장")
             Button { showsActivity.toggle() } label: {
                 Label(activeTask == nil ? "작업" : "작업 (1)", systemImage: "waveform.path")
             }
@@ -104,6 +114,14 @@ struct StudioWorkspaceBar: View {
                 }
             }
         }
+    }
+}
+
+@MainActor private func saveCurrentDocument() {
+    if let document = NSDocumentController.shared.currentDocument {
+        document.save(nil)
+    } else {
+        NSApp.sendAction(#selector(NSDocument.save(_:)), to: nil, from: nil)
     }
 }
 

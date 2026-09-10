@@ -32,11 +32,17 @@ struct RSSStudioApp: App {
 }
 
 private struct BackendSettingsView: View {
-    private let runtime = SAM21Runtime.resolve(developmentRoot: developmentRoot)
-    private let depthRuntime = DepthAnythingRuntime.resolve(developmentRoot: developmentRoot)
-    private let qwenRuntime = QwenImageEditRuntime.resolve(developmentRoot: developmentRoot)
-    private let qwenHighFidelityRuntime = QwenImageEditRuntime.resolve(model: QwenImageEditRuntime.highFidelityModel, developmentRoot: developmentRoot)
-    private let ltxRuntime = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
+    @State private var revision = 0
+    @State private var installationTask: Task<Void, Never>?
+    @State private var installationStatus: String?
+
+    private var runtime: SAM21Runtime { SAM21Runtime.resolve(developmentRoot: developmentRoot) }
+    private var depthRuntime: DepthAnythingRuntime { DepthAnythingRuntime.resolve(developmentRoot: developmentRoot) }
+    private var qwenRuntime: QwenImageEditRuntime { QwenImageEditRuntime.resolve(developmentRoot: developmentRoot) }
+    private var qwenHighFidelityRuntime: QwenImageEditRuntime { QwenImageEditRuntime.resolve(model: QwenImageEditRuntime.highFidelityModel, developmentRoot: developmentRoot) }
+    private var ltxRuntime: LTXVideoRuntime { LTXVideoRuntime.resolve(developmentRoot: developmentRoot) }
+    private var finishingRuntime: RealESRGANMLXRuntime { RealESRGANMLXRuntime.resolve(developmentRoot: developmentRoot) }
+    private var supportURL: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "RSS Studio/Backends") }
 
     var body: some View {
         Form {
@@ -71,15 +77,79 @@ private struct BackendSettingsView: View {
                 Label(ltxRuntime.isReady ? "준비됨" : "모델 다운로드 중", systemImage: ltxRuntime.isReady ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(ltxRuntime.isReady ? .green : .orange)
             }
+            Divider()
+            LabeledContent("애니 영상 Final 마감") {
+                Label(finishingRuntime.isReady ? "Real-ESRGAN MLX 준비됨" : "기본 확대 사용", systemImage: finishingRuntime.isReady ? "sparkles" : "arrow.up.left.and.arrow.down.right")
+                    .foregroundStyle(finishingRuntime.isReady ? StudioTheme.ice : .secondary)
+            }
+            if !finishingRuntime.isReady {
+                Text("누락: \(finishingRuntime.missingComponents.joined(separator: ", "))")
+                    .foregroundStyle(.secondary)
+                Button("애니 영상 마감 설치", systemImage: "arrow.down.circle", action: installFinisher)
+                    .disabled(installationTask != nil)
+            }
+            if let installationStatus {
+                HStack(spacing: 10) {
+                    if installationTask != nil { ProgressView().controlSize(.small) }
+                    Text(installationStatus).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            HStack {
+                Button("상태 새로고침", systemImage: "arrow.clockwise") { revision += 1 }
+                Button("백엔드 폴더 열기", systemImage: "folder") {
+                    try? FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(supportURL)
+                }
+                Spacer()
+            }
         }
+        .id(revision)
         .formStyle(.grouped)
-        .frame(width: 620, height: 360)
+        .frame(width: 620, height: 520)
         .padding()
+        .onDisappear { installationTask?.cancel() }
+    }
+
+    private func installFinisher() {
+        guard let script = Bundle.module.url(forResource: "RealESRGANMLXSetup", withExtension: "sh") else {
+            installationStatus = "설치 파일을 찾지 못했습니다."
+            return
+        }
+        installationStatus = "MLX 실행 환경과 애니 영상 모델을 설치하는 중…"
+        installationTask = Task {
+            do {
+                try await BackendSetupRunner.run(scriptURL: script)
+                installationStatus = "설치가 완료되었습니다."
+                revision += 1
+            } catch is CancellationError {
+                installationStatus = "설치를 취소했습니다."
+            } catch {
+                installationStatus = error.localizedDescription
+            }
+            installationTask = nil
+        }
     }
 }
 
 private let developmentRoot = URL(filePath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+private func configuredLTXRenderer(runtime: LTXVideoRuntime) -> LTXVideoRenderer {
+    let finishingRuntime = RealESRGANMLXRuntime.resolve(developmentRoot: developmentRoot)
+    let finisher: any VideoFinisher = finishingRuntime.isReady
+        ? RealESRGANMLXVideoFinisher(runtime: finishingRuntime)
+        : LanczosVideoFinisher(ffmpegURL: runtime.ffmpegURL)
+    return LTXVideoRenderer(runtime: runtime, finalFinisher: finisher)
+}
+
+private func finisherName(_ id: String) -> String {
+    switch id {
+    case "local.realesrgan-mlx.animevideo": "Real-ESRGAN MLX · 애니 영상 복원"
+    case "builtin.lanczos": "Lanczos 1080p 출력"
+    default: id
+    }
+}
 
 private struct EditorView: View {
     @Binding var project: RSSProject
@@ -511,7 +581,7 @@ private struct EditorView: View {
                 await router.register(MetalCompositorRenderer())
                 await router.register(ManifestRenderer())
                 let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
-                if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
+                if ltx.isReady { await router.register(configuredLTXRenderer(runtime: ltx)) }
                 let pluginRoot = try renderDirectory(projectID: requestProject.id, shotID: shotID)
                     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                     .appending(path: "Renderers", directoryHint: .isDirectory)
@@ -542,6 +612,9 @@ private struct EditorView: View {
                     project.shots[currentShot].takes[takeIndex].outputRelativePath = result.outputURL.path
                     project.shots[currentShot].takes[takeIndex].qualityReport = diagnostics.quality
                     project.shots[currentShot].takes[takeIndex].identityReport = diagnostics.identity
+                    if let finisherID = result.finisherID {
+                        project.shots[currentShot].takes[takeIndex].notes += "\nFinal 마감: \(finisherName(finisherID))"
+                    }
                     if !diagnostics.warnings.isEmpty {
                         project.shots[currentShot].takes[takeIndex].notes += "\nDiagnostics unavailable: \(diagnostics.warnings.joined(separator: "; "))"
                     }
@@ -940,7 +1013,10 @@ private struct LayerInspector: View {
                     Picker("종류", selection: Binding(
                         get: { shot.layers[index].kind },
                         set: { kind in
-                            if shot.layers[index].kind != kind { shot.layers[index].bibleID = nil }
+                            if shot.layers[index].kind != kind {
+                                shot.layers[index].bibleID = nil
+                                shot.layers[index].secondaryBibleID = nil
+                            }
                             shot.layers[index].kind = kind
                         }
                     )) {
@@ -950,6 +1026,14 @@ private struct LayerInspector: View {
                         Picker("캐릭터 바이블", selection: $shot.layers[index].bibleID) {
                             Text("연결 안 됨").tag(UUID?.none)
                             ForEach(characters) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        if characters.count > 1 {
+                            Picker("함께 있는 캐릭터", selection: $shot.layers[index].secondaryBibleID) {
+                                Text("없음").tag(UUID?.none)
+                                ForEach(characters.filter { $0.id != shot.layers[index].bibleID }) { Text($0.name).tag(Optional($0.id)) }
+                            }
+                            Text("한 이미지 안에 두 인물이 함께 있을 때만 지정하세요.")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     } else if shot.layers[index].kind == .background {
                         Picker("장소 바이블", selection: $shot.layers[index].bibleID) {
@@ -963,7 +1047,11 @@ private struct LayerInspector: View {
                     Toggle("표시", isOn: $shot.layers[index].isVisible)
                 }
                 .padding(12)
-                .onChange(of: shot.layers[index].bibleID) { _, _ in synchronizeReferenceDefaults() }
+                .onChange(of: shot.layers[index].bibleID) { _, bibleID in
+                    if bibleID == shot.layers[index].secondaryBibleID { shot.layers[index].secondaryBibleID = nil }
+                    synchronizeReferenceDefaults()
+                }
+                .onChange(of: shot.layers[index].secondaryBibleID) { _, _ in synchronizeReferenceDefaults() }
             } else {
                 ContentUnavailableView("레이어를 선택하세요", systemImage: "square.3.layers.3d", description: Text("왼쪽 사이드바에서 편집할 레이어를 선택하세요."))
             }
@@ -1091,7 +1179,7 @@ private struct LayerInspector: View {
                 .labelStyle(.iconOnly)
             }
             .padding(8)
-            PerformanceBeatEditor(shot: $shot, playhead: $playhead)
+            PerformanceBeatEditor(shot: $shot, playhead: $playhead, characters: characters)
 
             Divider()
             CameraKeyframeEditor(shot: $shot, frame: playhead)
@@ -1132,12 +1220,13 @@ DisclosureGroup("엔진 / 고급 설정") {
                         }
                         Label("품질 검사는 참고용이며 검토, 최종 렌더, 선택 또는 내보내기를 막지 않습니다.", systemImage: "info.circle")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("최종 영상은 긴 변 기준 최대 1024px로 생성한 뒤 1080p 프로젝트 화면에 맞춥니다.")
+                        Text("최종 영상은 모션을 생성한 뒤 애니 영상 복원 모델로 선화를 다듬고 1080p 프로젝트 화면에 맞춥니다.")
                             .font(.caption).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 5) {
                             readinessRow("원본 이미지", ready: hasVisibleSource, detail: hasVisibleSource ? "준비됨" : "샷 이미지를 가져오거나 생성하세요")
                             readinessRow("움직임 지시", ready: hasMotionDirection, detail: hasMotionDirection ? "준비됨" : "모션 탭에서 움직임을 설명하세요")
                             readinessRow("영상 렌더러", ready: selectedRendererSupportsMotion, detail: selectedRendererSupportsMotion ? "모션 생성 준비됨" : "자동 또는 모션 렌더러를 선택하세요")
+                            readinessRow("최종 마감", ready: true, detail: finalFinishingDescription)
                             readinessRow("인물 고정", ready: hasIdentityReference, detail: hasIdentityReference ? "승인된 레퍼런스 연결됨" : "최종 생성 전에 권장")
                             readinessRow("작화 고정", ready: resolvedStyleReference != nil, detail: resolvedStyleReference != nil ? "승인된 작화 연결됨" : "승인된 작화 레퍼런스를 추가하세요")
                         }
@@ -1326,7 +1415,7 @@ DisclosureGroup("엔진 / 고급 설정") {
                 recipe.composedPrompt = request.prompt
                 recipe.width = request.width
                 recipe.height = request.height
-                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .identity, approval: .generated, imageEditRecipe: recipe, bibleID: originalLayer.bibleID)
+                let layer = Layer(name: "\(originalLayer.name) AI Edit", kind: originalLayer.kind, source: edited, lockPolicy: .identity, approval: .generated, imageEditRecipe: recipe, bibleID: selectedCharacter?.id ?? originalLayer.bibleID, secondaryBibleID: selectedSecondaryCharacter?.id)
                 let currentIndex = shot.layers.firstIndex(where: { $0.id == layerID }) ?? 0
                 shot.layers.insert(layer, at: currentIndex)
                 selectedLayerID = layer.id
@@ -1371,6 +1460,12 @@ DisclosureGroup("엔진 / 고급 설정") {
 
     private var hasMotionDirection: Bool {
         !shot.motionPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var finalFinishingDescription: String {
+        RealESRGANMLXRuntime.resolve(developmentRoot: developmentRoot).isReady
+            ? "MLX 애니 영상 복원"
+            : "기본 1080p 마감"
     }
 
     private var hasVideoRenderer: Bool {
@@ -1421,10 +1516,15 @@ DisclosureGroup("엔진 / 고급 설정") {
            let bibleID = layer.bibleID,
            let character = characters.first(where: { $0.id == bibleID }) {
             editReferencePath = character.approvedReferences.first?.relativePath
+            let secondaryID = layer.secondaryBibleID
+                ?? shot.layers.first(where: { $0.isVisible && $0.kind == .character && $0.bibleID != nil && $0.bibleID != bibleID })?.bibleID
+            editSecondaryReferencePath = secondaryID
+                .flatMap { id in characters.first(where: { $0.id == id }) }
+                .flatMap { $0.approvedReferences.first?.relativePath }
         } else {
             editReferencePath = nil
+            editSecondaryReferencePath = nil
         }
-        editSecondaryReferencePath = nil
         editStyleReferencePath = nil
     }
 
@@ -1535,7 +1635,7 @@ DisclosureGroup("엔진 / 고급 설정") {
                 await router.register(MetalCompositorRenderer())
                 await router.register(ManifestRenderer())
                 let ltx = LTXVideoRuntime.resolve(developmentRoot: developmentRoot)
-                if ltx.isReady { await router.register(LTXVideoRenderer(runtime: ltx)) }
+                if ltx.isReady { await router.register(configuredLTXRenderer(runtime: ltx)) }
                 let plugins = support.appending(path: "RSS Studio/Renderers", directoryHint: .isDirectory)
                 for plugin in try RendererPluginManifest.load(from: plugins) {
                     await router.register(ExternalProcessRenderer(manifest: plugin.manifest, pluginDirectory: plugin.directory))
@@ -1560,6 +1660,9 @@ DisclosureGroup("엔진 / 고급 설정") {
                     shot.takes[resultIndex].outputRelativePath = result.outputURL.path
                     shot.takes[resultIndex].qualityReport = diagnostics.quality
                     shot.takes[resultIndex].identityReport = diagnostics.identity
+                    if let finisherID = result.finisherID {
+                        shot.takes[resultIndex].notes += "\nFinal 마감: \(finisherName(finisherID))"
+                    }
                     if !diagnostics.warnings.isEmpty {
                         shot.takes[resultIndex].notes += "\nDiagnostics unavailable: \(diagnostics.warnings.joined(separator: "; "))"
                     }
@@ -1703,19 +1806,33 @@ DisclosureGroup("엔진 / 고급 설정") {
 private struct PerformanceBeatEditor: View {
     @Binding var shot: Shot
     @Binding var playhead: Int
+    let characters: [CharacterBible]
     @State private var kind = PerformanceBeatKind.gesture
     @State private var instruction = ""
+    @State private var characterBibleID: UUID?
+
+    private var availableCharacters: [CharacterBible] {
+        let ids = Set(shot.layers.filter { $0.isVisible && $0.kind == .character }
+            .flatMap { [$0.bibleID, $0.secondaryBibleID].compactMap { $0 } })
+        return characters.filter { ids.contains($0.id) }
+    }
 
     var body: some View {
-        GroupBox("Performance Beats") {
+        GroupBox("연기 타이밍") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Place expressions and gestures at the current playhead. Natural blink, breathing, and subtle follow-through are added automatically when this list is empty.")
+                Text("현재 프레임에 표정과 동작을 배치합니다. 대상 캐릭터를 고르면 다른 인물에게 동작이 섞이지 않도록 영상 지시에 반영합니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ForEach(shot.performanceBeats.sorted { $0.frame < $1.frame }) { beat in
                     HStack {
                         Text("F\(beat.frame)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        Label(beat.instruction, systemImage: icon(for: beat.kind)).lineLimit(2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let id = beat.characterBibleID,
+                               let character = characters.first(where: { $0.id == id }) {
+                                Text(character.name).font(.caption2.weight(.semibold)).foregroundStyle(.tint)
+                            }
+                            Label(beat.instruction, systemImage: icon(for: beat.kind)).lineLimit(2)
+                        }
                         Spacer()
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             shot.performanceBeats.removeAll { $0.id == beat.id }
@@ -1725,23 +1842,28 @@ private struct PerformanceBeatEditor: View {
                     }
                 }
                 HStack {
-                    Picker("Beat", selection: $kind) {
-                        Text("Blink").tag(PerformanceBeatKind.blink)
-                        Text("Expression").tag(PerformanceBeatKind.expression)
-                        Text("Eye Line").tag(PerformanceBeatKind.gaze)
-                        Text("Gesture").tag(PerformanceBeatKind.gesture)
-                        Text("Hair / Clothes").tag(PerformanceBeatKind.secondaryMotion)
+                    Picker("대상", selection: $characterBibleID) {
+                        Text("장면 전체").tag(UUID?.none)
+                        ForEach(availableCharacters) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    .frame(width: 120)
+                    Picker("동작", selection: $kind) {
+                        Text("눈 깜빡임").tag(PerformanceBeatKind.blink)
+                        Text("표정").tag(PerformanceBeatKind.expression)
+                        Text("시선").tag(PerformanceBeatKind.gaze)
+                        Text("제스처").tag(PerformanceBeatKind.gesture)
+                        Text("머리카락 / 옷").tag(PerformanceBeatKind.secondaryMotion)
                     }
                     .labelsHidden()
                     .frame(width: 120)
-                    TextField("What happens at frame \(playhead)?", text: $instruction)
-                    Button("Add", systemImage: "plus", action: add)
+                    TextField("F\(playhead + 1)에서 어떤 동작을 하나요?", text: $instruction)
+                    Button("추가", systemImage: "plus", action: add)
                         .disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 HStack {
-                    Button("Natural Blink") { addQuick(.blink, "closes and reopens both eyes naturally once") }
-                    Button("Small Hand Wave") { addQuick(.gesture, "raises one hand and gives a small restrained wave") }
-                    Button("Look Aside") { addQuick(.gaze, "briefly shifts the eyes to the side, then returns") }
+                    Button("자연스럽게 눈 깜빡임") { addQuick(.blink, "closes and reopens both eyes naturally once") }
+                    Button("작게 손 흔들기") { addQuick(.gesture, "raises one hand and gives a small restrained wave") }
+                    Button("잠깐 옆 보기") { addQuick(.gaze, "briefly shifts the eyes to the side, then returns") }
                 }
                 .controlSize(.small)
             }
@@ -1756,7 +1878,7 @@ private struct PerformanceBeatEditor: View {
     }
 
     private func addQuick(_ kind: PerformanceBeatKind, _ instruction: String) {
-        shot.performanceBeats.append(PerformanceBeat(frame: playhead, kind: kind, instruction: instruction))
+        shot.performanceBeats.append(PerformanceBeat(frame: playhead, kind: kind, instruction: instruction, characterBibleID: characterBibleID))
         shot.performanceBeats.sort { $0.frame < $1.frame }
     }
 
@@ -1942,28 +2064,30 @@ private struct InteractionEditor: View {
     @State private var objectAnchor = "handle"
 
     var body: some View {
-        GroupBox("Interaction Constraints") {
+        GroupBox("접촉 가이드") {
             VStack(alignment: .leading, spacing: 6) {
+                Text("손과 소품처럼 닿아 있어야 할 두 지점을 지정합니다. 현재 영상 모델에는 시간대별 접촉 지시로 전달됩니다.")
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Picker("Subject", selection: $subjectID) {
-                        Text("Subject").tag(UUID?.none)
+                    Picker("주체", selection: $subjectID) {
+                        Text("주체").tag(UUID?.none)
                         ForEach(shot.layers) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    TextField("Anchor", text: $subjectAnchor).textFieldStyle(.roundedBorder)
-                    Picker("Object", selection: $objectID) {
-                        Text("Object").tag(UUID?.none)
+                    TextField("접촉 지점", text: $subjectAnchor).textFieldStyle(.roundedBorder)
+                    Picker("대상", selection: $objectID) {
+                        Text("대상").tag(UUID?.none)
                         ForEach(shot.layers) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    TextField("Anchor", text: $objectAnchor).textFieldStyle(.roundedBorder)
-                    Button("Add Contact", systemImage: "link") { addConstraint() }
+                    TextField("접촉 지점", text: $objectAnchor).textFieldStyle(.roundedBorder)
+                    Button("접촉 추가", systemImage: "link") { addConstraint() }
                         .disabled(subjectID == nil || objectID == nil || subjectID == objectID)
                 }
                 ForEach(shot.constraints) { constraint in
                     HStack {
                         Text(description(for: constraint)).font(.caption)
                         Spacer()
-                        Toggle("Maintain", isOn: binding(for: constraint.id)).labelsHidden()
-                        Button("Delete", systemImage: "xmark.circle") { shot.constraints.removeAll { $0.id == constraint.id } }
+                        Toggle("유지", isOn: binding(for: constraint.id)).labelsHidden()
+                        Button("삭제", systemImage: "xmark.circle") { shot.constraints.removeAll { $0.id == constraint.id } }
                             .labelStyle(.iconOnly).buttonStyle(.plain)
                     }
                 }

@@ -163,7 +163,7 @@ public struct MetalCompositorRenderer: ShotRenderer {
         exporter.audioMix = audioMix
         try await exporter.export(to: output, as: .mov)
         try? FileManager.default.removeItem(at: video.outputURL)
-        return RenderResult(rendererID: video.rendererID, outputURL: output, elapsed: video.elapsed)
+        return RenderResult(rendererID: video.rendererID, outputURL: output, elapsed: video.elapsed, finisherID: video.finisherID)
     }
 
     private static func composite(shot: Shot, frameNumber: Int, request: RenderRequest, bounds: CGRect, imageCache: inout [String: CIImage]) throws -> CIImage {

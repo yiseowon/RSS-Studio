@@ -41,6 +41,36 @@ import Testing
     #expect(path != original.path)
 }
 
+@Test func savedProjectPackageReopensFromDiskWithAssetsTakesAndCharacterBindings() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "RSS-Save-Smoke-\(UUID())", directoryHint: .isDirectory)
+    let packageURL = root.appending(path: "Production.rssproject", directoryHint: .isDirectory)
+    let movieURL = root.appending(path: "final.mov")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let movie = Data("final take bytes".utf8)
+    try movie.write(to: movieURL)
+
+    let first = CharacterBible(name: "Mina")
+    let second = CharacterBible(name: "Yuna")
+    let image = AssetReference(name: "Pair", relativePath: "Assets/pair.png")
+    let layer = Layer(name: "Pair", kind: .character, source: image, lockPolicy: .identity, bibleID: first.id, secondaryBibleID: second.id)
+    let take = Take(number: 1, rendererID: "test", status: .completed, outputRelativePath: movieURL.path, isPromoted: true)
+    let project = RSSProject(name: "Production", characters: [first, second], shots: [Shot(name: "SH010", layers: [layer], takes: [take])])
+
+    try ProjectArchive(project: project, assets: ["pair.png": Data([1, 2, 3])])
+        .fileWrapper()
+        .write(to: packageURL, options: .atomic, originalContentsURL: nil)
+    let reopened = try ProjectArchive(fileWrapper: FileWrapper(url: packageURL, options: .immediate))
+
+    #expect(reopened.project.name == "Production")
+    #expect(reopened.project.shots[0].layers[0].bibleID == first.id)
+    #expect(reopened.project.shots[0].layers[0].secondaryBibleID == second.id)
+    #expect(reopened.assets["pair.png"] == Data([1, 2, 3]))
+    let reopenedMovie = try #require(reopened.project.shots[0].takes[0].outputRelativePath)
+    #expect(try Data(contentsOf: URL(filePath: reopenedMovie)) == movie)
+    try reopened.project.validate()
+}
+
 @Test func largeProcessLogsDoNotBlockCompletion() async throws {
     let result = try await cancellableWorker {
         try ProcessExecution.run(URL(filePath: "/bin/sh"), arguments: ["-c", "head -c 2097152 /dev/zero >&2"], timeout: 10)
@@ -113,23 +143,30 @@ import Testing
 
 @Test func bibleBindingsSurviveRenderPlansAndLimitTheirScope() throws {
     let mina = CharacterBible(name: "Mina", description: "short red hair")
+    let yuna = CharacterBible(name: "Yuna", description: "long blue hair")
     let unused = CharacterBible(name: "Unused")
     let classroom = LocationBible(name: "Classroom", description: "sunlit desks")
-    let actor = Layer(name: "Actor", kind: .character, lockPolicy: .identity, bibleID: mina.id)
+    let actor = Layer(name: "Actor Pair", kind: .character, lockPolicy: .identity, bibleID: mina.id, secondaryBibleID: yuna.id)
     let background = Layer(name: "Set", kind: .background, lockPolicy: .style, bibleID: classroom.id)
-    let shot = Shot(name: "SH010", layers: [actor, background])
-    let project = RSSProject(name: "Bound", characters: [mina, unused], locations: [classroom], shots: [shot])
+    let shot = Shot(name: "SH010", layers: [actor, background], performanceBeats: [PerformanceBeat(frame: 12, kind: .gesture, instruction: "raises her left hand", characterBibleID: yuna.id)])
+    let project = RSSProject(name: "Bound", characters: [mina, yuna, unused], locations: [classroom], shots: [shot])
 
     try project.validate()
     let request = RenderRequest(project: project, shotID: shot.id, quality: .preview, outputDirectory: FileManager.default.temporaryDirectory)
     let plan = try RenderPlanCompiler().compile(request)
 
-    #expect(plan.characters.map(\.id) == [mina.id])
+    #expect(plan.characters.map(\.id) == [mina.id, yuna.id])
     #expect(plan.locations.map(\.id) == [classroom.id])
     #expect(plan.layers[0].bibleID == mina.id)
+    #expect(plan.layers[0].secondaryBibleID == yuna.id)
     #expect(RenderRequest(plan: plan, outputDirectory: FileManager.default.temporaryDirectory).project.shots[0].layers[0].bibleID == mina.id)
+    #expect(RenderRequest(plan: plan, outputDirectory: FileManager.default.temporaryDirectory).project.shots[0].layers[0].secondaryBibleID == yuna.id)
     let prompt = LTXVideoRenderer.composedPrompt(for: shot, project: project)
     #expect(prompt.contains("Character Mina"))
+    #expect(prompt.contains("Second character Yuna"))
+    #expect(prompt.contains("distinct from Mina"))
+    #expect(prompt.contains("Character Yuna alone performs this gesture"))
+    #expect(prompt.contains("Do not transfer this action to another character"))
     #expect(prompt.contains("Location Classroom"))
 }
 
@@ -138,6 +175,16 @@ import Testing
     var invalidBible = RSSProject.starter
     invalidBible.shots[0].layers[0].bibleID = unknown
     #expect(throws: (any Error).self) { try invalidBible.validate() }
+
+    let firstCharacter = CharacterBible(name: "First")
+    var duplicateBinding = RSSProject(name: "Duplicate binding", characters: [firstCharacter], shots: [Shot(name: "SH010", layers: [Layer(name: "Pair", kind: .character, bibleID: firstCharacter.id, secondaryBibleID: firstCharacter.id)])])
+    #expect(throws: (any Error).self) { try duplicateBinding.validate() }
+    duplicateBinding.shots[0].layers[0].secondaryBibleID = unknown
+    #expect(throws: (any Error).self) { try duplicateBinding.validate() }
+
+    var invalidBeat = RSSProject.starter
+    invalidBeat.shots[0].performanceBeats = [PerformanceBeat(frame: 0, kind: .blink, instruction: "blink", characterBibleID: unknown)]
+    #expect(throws: (any Error).self) { try invalidBeat.validate() }
 
     let duplicateID = UUID()
     let first = Shot(name: "SH010", takes: [Take(id: duplicateID, number: 1, rendererID: "test")])
@@ -160,6 +207,19 @@ import Testing
     var depthShot = Shot(name: "Depth", layers: [Layer(name: "Actor", kind: .character, source: .init(name: "Actor", relativePath: "Assets/a.png"), depth: .init(name: "Depth", relativePath: "Assets/d.png"))])
     depthShot.motionPrompt = "blink"
     #expect(throws: RenderError.self) { try LTXVideoRenderer.validateSupportedControls(depthShot) }
+}
+
+@Test func ltxTurnsContactConstraintsIntoExplicitTimedGuidance() throws {
+    let actor = Layer(name: "Mina", kind: .character)
+    let cup = Layer(name: "Coffee Cup", kind: .prop)
+    let contact = InteractionConstraint(subjectLayerID: actor.id, subjectAnchor: "right hand", objectLayerID: cup.id, objectAnchor: "handle", startFrame: 24, endFrame: 71)
+    let shot = Shot(name: "SH010", frameCount: 96, layers: [actor, cup], constraints: [contact], motionPrompt: "Mina drinks coffee")
+    try LTXVideoRenderer.validateSupportedControls(shot)
+    let prompt = LTXVideoRenderer.composedPrompt(for: shot, project: RSSProject(name: "Contact", shots: [shot]))
+    #expect(prompt.contains("Prompt-guided contact timing"))
+    #expect(prompt.contains("Mina's right hand"))
+    #expect(prompt.contains("Coffee Cup's handle"))
+    #expect(prompt.contains("prevent sliding, penetration, or object drift"))
 }
 
 @Test func legacyJSONRejectsReferencesItCannotContain() throws {

@@ -68,8 +68,12 @@ public struct LTXVideoRenderer: ShotRenderer {
     public let displayName = "LTX 2.5 MLX"
     public let capabilities: Set<RendererCapability> = [.videoGeneration]
     public var runtime: LTXVideoRuntime
+    public var finalFinisher: any VideoFinisher
 
-    public init(runtime: LTXVideoRuntime) { self.runtime = runtime }
+    public init(runtime: LTXVideoRuntime, finalFinisher: (any VideoFinisher)? = nil) {
+        self.runtime = runtime
+        self.finalFinisher = finalFinisher ?? LanczosVideoFinisher(ffmpegURL: runtime.ffmpegURL)
+    }
 
     public func canRender(_ request: RenderRequest) async -> Bool {
         guard runtime.isReady, let shot = request.project.shots.first(where: { $0.id == request.shotID }) else { return false }
@@ -121,18 +125,22 @@ public struct LTXVideoRenderer: ShotRenderer {
             arguments += ["--image", endingInput.path, "\(targetFrames - 1)", "1.0"]
         }
         try execute(runtime.executableURL, arguments)
-        request.progress?(.init(0.86, preview ? "Encoding preview movie" : "Upscaling and encoding final movie"))
+        request.progress?(.init(0.86, preview ? "Encoding preview movie" : "Starting final finishing"))
         let duration = Double(targetFrames) / request.project.frameRate.value
-        var finish = ["-y", "-i", raw.path, "-t", "\(duration)"]
-        if !preview {
-            let canvas = request.project.canvas
-            finish += ["-vf", "scale=\(canvas.width):\(canvas.height):force_original_aspect_ratio=decrease:flags=lanczos,pad=\(canvas.width):\(canvas.height):(ow-iw)/2:(oh-ih)/2:black"]
+        var finisherID: String?
+        if preview {
+            let finish = ["-y", "-i", raw.path, "-t", "\(duration)", "-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path]
+            try execute(runtime.ffmpegURL, finish)
+        } else {
+            let finishRequest = VideoFinishRequest(inputURL: raw, outputURL: output, canvas: request.project.canvas, frameRate: request.project.frameRate.value) { progress in
+                request.progress?(.init(0.86 + progress.fraction * 0.10, progress.stage))
+            }
+            try finalFinisher.finish(finishRequest)
+            finisherID = finalFinisher.id
         }
-        finish += ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-an", output.path]
-        try execute(runtime.ffmpegURL, finish)
         request.progress?(.init(0.96, "Finalizing Take"))
         guard FileManager.default.fileExists(atPath: output.path) else { throw LTXRenderError.missingOutput }
-        return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now))
+        return RenderResult(rendererID: id, outputURL: output, elapsed: started.duration(to: clock.now), finisherID: finisherID)
     }
 
     static func steps(for quality: VideoGenerationQuality) -> (Int, Int) {
@@ -147,8 +155,8 @@ public struct LTXVideoRenderer: ShotRenderer {
         if shot.layers.contains(where: { $0.isVisible && $0.source != nil && ($0.lockPolicy == .hardPixel || $0.lockPolicy == .layer) }) {
             throw RenderError.unsupportedRequest("LTX cannot preserve exact layer pixels during generation. Use the layer renderer for pixel locks, or explicitly change the image layer to IDENTITY or STYLE before generating motion.")
         }
-        if shot.tracks.contains(where: { $0.keyframes.count > 1 }) || !shot.xSheet.exposures.isEmpty || !shot.constraints.isEmpty || shot.dialogueCues.contains(where: { !$0.visemes.isEmpty }) {
-            throw RenderError.unsupportedRequest("LTX currently supports a composed first frame and motion directions. Animated tracks, exposure timing, contact constraints, and viseme timing require a renderer that supports those controls; they will not be silently discarded.")
+        if shot.tracks.contains(where: { $0.keyframes.count > 1 }) || !shot.xSheet.exposures.isEmpty || shot.dialogueCues.contains(where: { !$0.visemes.isEmpty }) {
+            throw RenderError.unsupportedRequest("LTX currently supports a composed first frame, motion directions, and prompt-guided contact. Animated tracks, exposure timing, and viseme timing require a renderer that supports those controls; they will not be silently discarded.")
         }
         if shot.layers.contains(where: { $0.isVisible && $0.depth != nil }) {
             throw RenderError.unsupportedRequest("LTX 2.5 does not consume the attached depth map. Remove Depth for this motion render or choose a renderer that declares Depth support.")
@@ -181,6 +189,13 @@ public struct LTXVideoRenderer: ShotRenderer {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             safeguards.append("Character \(character.name), represented by layer \(layer.name): \(facts.joined(separator: "; ")). Keep this identity separate from every other character.")
+            if let secondaryID = layer.secondaryBibleID,
+               let secondary = project.characters.first(where: { $0.id == secondaryID }) {
+                let secondaryFacts = ([secondary.description] + secondary.identityNotes + [secondary.appearance.hair, secondary.appearance.face, secondary.appearance.body] + secondary.appearance.accessories + secondary.costumes)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                safeguards.append("Second character \(secondary.name), also represented inside layer \(layer.name): \(secondaryFacts.joined(separator: "; ")). Keep \(secondary.name)'s face, hair, costume, body, and actions distinct from \(character.name) in every frame.")
+            }
         }
         for layer in shot.layers where layer.isVisible && layer.kind == .background {
             guard let bibleID = layer.bibleID,
@@ -192,13 +207,27 @@ public struct LTXVideoRenderer: ShotRenderer {
             let instruction = beat.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !instruction.isEmpty else { return nil }
             let position = Int((Double(beat.frame) / Double(max(shot.frameCount - 1, 1)) * 100).rounded())
-            return "At about \(position)% of the shot, \(beat.kind.rawValue): \(instruction)."
+            let subject = beat.characterBibleID
+                .flatMap { id in project.characters.first(where: { $0.id == id }) }
+                .map { "Character \($0.name) alone" }
+                ?? "the appropriate on-screen character"
+            return "At about \(position)% of the shot, \(subject) performs this \(beat.kind.rawValue): \(instruction). Do not transfer this action to another character."
         }
         if beats.isEmpty {
             safeguards.append("Give the character subtle living performance: one natural blink near the middle, gentle breathing, and restrained hair and clothing follow-through. Keep these secondary motions small and do not change the primary action.")
         } else {
             safeguards.append("Performance timing: \(beats.joined(separator: " "))")
         }
+        let contacts = shot.constraints.compactMap { constraint -> String? in
+            guard let subject = shot.layers.first(where: { $0.id == constraint.subjectLayerID }),
+                  let object = shot.layers.first(where: { $0.id == constraint.objectLayerID }) else { return nil }
+            let denominator = Double(max(shot.frameCount - 1, 1))
+            let start = Int((Double(constraint.startFrame) / denominator * 100).rounded())
+            let end = Int((Double(constraint.endFrame) / denominator * 100).rounded())
+            let continuity = constraint.maintainsContact ? "Maintain this contact continuously" : "Allow the contact to release naturally"
+            return "From about \(start)% to \(end)%, keep \(subject.name)'s \(constraint.subjectAnchor) aligned with \(object.name)'s \(constraint.objectAnchor). \(continuity); preserve hand anatomy and prevent sliding, penetration, or object drift."
+        }
+        if !contacts.isEmpty { safeguards.append("Prompt-guided contact timing: \(contacts.joined(separator: " "))") }
         let styleNotes = project.style.dimensions.map(\.notes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if !styleNotes.isEmpty { safeguards.append("Project style: \(styleNotes.joined(separator: "; ")).") }
         if let profile = project.style.profile { safeguards.append(profile.promptFragment) }
