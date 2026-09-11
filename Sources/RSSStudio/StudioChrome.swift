@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum ProductionWorkspace: String, CaseIterable {
-    case project = "프로젝트", board = "보드", shot = "샷", edit = "편집", review = "검토", deliver = "출력"
+    case project = "프로젝트", board = "보드", shot = "샷", edit = "편집", review = "검토", train = "학습", deliver = "출력"
 }
 
 enum StudioTheme {

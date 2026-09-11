@@ -51,6 +51,7 @@ RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메�
 - Take 생성·승인·거절·승격·재시도·삭제·A/B 비교
 - 승인 Take를 이어 붙인 시퀀스 출력과 SRT 자막 출력
 - 렌더 전 제작 검사와 결과 영상 품질 검사
+- 승인된 정면·측면·3/4 Character Bible 레퍼런스를 함께 사용하는 얼굴 중심 일관성 검사
 
 ### 일관성 제어
 
@@ -69,18 +70,23 @@ RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메�
 
 ## 화면 구성과 기본 사용 순서
 
-상단 작업 공간은 `PROJECT → BOARD → SHOT → EDIT → REVIEW → DELIVER` 순서로 사용합니다.
+처음 프로젝트를 만드는 단계부터 최종 영상 출력까지의 자세한 설명은 [RSS Studio Pro 사용설명서](docs/RSS-Studio-Pro-사용설명서.md)를 참고하세요.
+
+상단 작업 공간은 `PROJECT → BOARD → SHOT → EDIT → REVIEW → TRAIN → DELIVER` 순서로 사용합니다.
 
 1. **PROJECT**에서 Character/Location/Style Bible을 만들고 레퍼런스를 추가합니다.
 2. **BOARD**에서 샷을 추가하고 순서를 잡습니다.
 3. **SHOT**에서 이미지와 오디오를 가져오고 레이어 종류와 LockPolicy를 정합니다. 두 인물이 함께 있는 이미지라면 주 캐릭터와 `함께 있는 캐릭터`를 각각 연결합니다.
 4. **EDIT**에서 Direction에 인물, 행동, 속도, 감정을 구체적으로 적습니다. Motion Beat와 카메라 키프레임, Exposure를 필요한 프레임에 추가합니다.
 5. **REVIEW**에서 `Create Preview`로 동작을 확인합니다. 결과가 괜찮으면 Take를 승인하거나 승격하고 `Create Final`을 실행합니다.
-6. **DELIVER**에서 샷별 승격 Take를 검사한 뒤 전체 시퀀스와 자막을 출력합니다.
+6. 선택적으로 **TRAIN**에서 권리를 확보한 이미지·설명 데이터로 Anime Core LoRA 파일럿을 실행합니다.
+7. **DELIVER**에서 샷별 승격 Take를 검사한 뒤 전체 시퀀스와 자막을 출력합니다.
 
 프로젝트는 macOS 문서 방식으로 저장됩니다. `⌘S`, **파일 → 저장**, 또는 상단 저장 아이콘을 누르고 `.rssproject` 위치를 지정하면 이후 변경 사항이 같은 패키지에 저장됩니다. 생성된 Take도 패키지의 `Takes/`에 함께 들어갑니다.
 
 더 자세한 조작 순서는 [실전 사용설명서](docs/RSS-Studio-%EC%8B%A4%EC%A0%84-%EC%82%AC%EC%9A%A9%EC%84%A4%EB%AA%85%EC%84%9C.md)를 참고하세요.
+
+자체 애니 작화 튜닝의 기반 모델 비교, 데이터 설계와 검증 기준은 [RSS Anime Core 기술 조사](docs/RSS-Anime-Core-%EA%B8%B0%EC%88%A0%EC%A1%B0%EC%82%AC.md)에 정리되어 있습니다. 바로 실행할 첫 실험 사양은 [RSS Anime Core 첫 학습 계획](docs/RSS-Anime-Core-%EC%B2%AB%ED%95%99%EC%8A%B5%EA%B3%84%ED%9A%8D.md)을 참고하세요.
 
 ## 요구 사항
 
@@ -243,7 +249,7 @@ RSS_LIVE_FINISH=1 swift test --filter realESRGANMLXVideoFinishing
 
 - LTX 기반 영상의 얼굴, 손, 선화와 다인물 정체성은 샷에 따라 흔들릴 수 있습니다.
 - Real-ESRGAN MLX 마감은 선화와 프레임 디테일을 개선하지만 LTX에서 이미 발생한 잘못된 동작이나 인물 변형을 되돌리지는 못합니다.
-- Style Bible과 레퍼런스 조건은 생성 프롬프트와 입력을 강화하지만, 현재 앱 안에서 별도 LoRA를 학습하지는 않습니다.
+- Anime Core 학습기는 FLUX.2 Klein LoRA의 실험적 로컬 학습 경로입니다. 적은 데이터의 결과는 편차가 크므로 검증 이미지 비교 후 체크포인트를 선택해야 합니다.
 - Style Bible의 텍스트 규칙은 자동 적용되지만, 작화 이미지는 장면 내용이 섞이는 것을 막기 위해 사용자가 `Drawing Look`에서 직접 고른 경우에만 생성 모델에 전달됩니다.
 - `HARD_PIXEL`, 복잡한 animated layer, contact constraint를 영상 생성 백엔드가 보장하지 못하는 경우 해당 요청은 거부됩니다.
 - 최종 1080p 출력이 가능해도 생성 모델의 내부 해상도와 정보량 자체가 1080p 품질을 보장하지는 않습니다.

@@ -75,6 +75,33 @@ private struct TestVideoFinisher: VideoFinisher {
     #expect(report.averageReferenceDistance == 0)
     #expect(report.maximumTemporalDistance == 0)
     #expect(!report.suggestsReview)
+
+    let missingFaces = VisualIdentityReport(sampledFrames: 5, averageReferenceDistance: 2, maximumTemporalDistance: 3, faceDetectedFrames: 2, usedFaceFocus: true)
+    #expect(missingFaces.faceDetectionRate == 0.4)
+    #expect(missingFaces.suggestsReview)
+    #expect(missingFaces.reviewReason?.contains("2/5") == true)
+
+    var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder.rss.encode(report)) as? [String: Any])
+    legacy.removeValue(forKey: "faceDetectedFrames")
+    legacy.removeValue(forKey: "usedFaceFocus")
+    legacy.removeValue(forKey: "referenceCount")
+    let migrated = try JSONDecoder.rss.decode(VisualIdentityReport.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(migrated.faceDetectedFrames == nil)
+    #expect(migrated.usedFaceFocus == nil)
+    #expect(migrated.referenceCount == nil)
+}
+
+@Test func visualIdentityUsesClosestApprovedReference() throws {
+    let context = CIContext()
+    let redImage = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let blueImage = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+    let red = try #require(context.createCGImage(redImage, from: redImage.extent))
+    let blue = try #require(context.createCGImage(blueImage, from: blueImage.extent))
+
+    let report = try VisualIdentityAnalyzer.compare(references: [red, blue], frames: [blue, blue])
+    #expect(report.referenceCount == 2)
+    #expect(report.averageReferenceDistance == 0)
+    #expect(report.maximumTemporalDistance == 0)
 }
 
 @Test func projectRoundTripPreservesProductionData() throws {

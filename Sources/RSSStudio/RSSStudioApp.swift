@@ -253,7 +253,7 @@ private struct EditorView: View {
             case .board, .shot, .edit, .review:
                 if selectedShotIndex == nil { selection = project.shots.first.map { .shot($0.id) } }
                 if workspace == .review { viewerMode = .result }
-            case .deliver:
+            case .train, .deliver:
                 break
             }
         }
@@ -286,6 +286,8 @@ private struct EditorView: View {
             }
         case .deliver:
             DeliverWorkspace(project: project, isBusy: isRendering, check: checkProject, exportMovie: exportSequence, exportSubtitles: exportSubtitles)
+        case .train:
+            TrainingWorkspace(developmentRoot: developmentRoot, activeTask: $activeTask, operationTask: $renderTask, status: $renderStatus)
         }
     }
 
@@ -601,9 +603,13 @@ private struct EditorView: View {
                 }
                 let result = try await ShotEngine(router: router).render(request)
                 activeTask = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
-                let identitySource = requestProject.shots[shotIndex].layers.first(where: { $0.isVisible && $0.source != nil })?.source.flatMap { request.data(for: $0) }
+                let identitySources = identityReferenceData(
+                    layers: requestProject.shots[shotIndex].layers,
+                    characters: requestProject.characters,
+                    assets: request.assets
+                )
                 let diagnostics = isPlayableMovie(result.outputURL.path)
-                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySource: identitySource)
+                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySources: identitySources)
                     : TakeDiagnostics()
                 if let currentShot = project.shots.firstIndex(where: { $0.id == shotID }),
                    let takeIndex = project.shots[currentShot].takes.firstIndex(where: { $0.id == take.id }) {
@@ -1650,9 +1656,13 @@ DisclosureGroup("엔진 / 고급 설정") {
                 }
                 let result = try await ShotEngine(router: router).render(request)
                 taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15, fraction: 0.98)
-                let identitySource = plan.layers.first(where: { $0.source != nil })?.source.flatMap { request.data(for: $0) }
+                let identitySources = identityReferenceData(
+                    layers: plan.layers.map(\.layer),
+                    characters: plan.characters,
+                    assets: request.assets
+                )
                 let diagnostics = isPlayableMovie(result.outputURL.path)
-                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySource: identitySource)
+                    ? await analyzeTakeDiagnostics(videoURL: result.outputURL, identitySources: identitySources)
                     : TakeDiagnostics()
                 if let resultIndex = shot.takes.firstIndex(where: { $0.id == take.id }) {
                     shot.takes[resultIndex].rendererID = result.rendererID
@@ -1690,9 +1700,8 @@ DisclosureGroup("엔진 / 고급 설정") {
         taskProgress = StudioTaskProgress(title: "Checking Take quality", detail: "Measuring motion and frame stability", startedAt: .now, expectedSeconds: 15)
         operationTask = Task {
             do {
-                let identitySource = shot.layers.first(where: { $0.isVisible && $0.source != nil })?.source
-                    .flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
-                let diagnostics = await analyzeTakeDiagnostics(videoURL: URL(filePath: path), identitySource: identitySource)
+                let identitySources = identityReferenceData(layers: shot.layers, characters: characters, assets: assets)
+                let diagnostics = await analyzeTakeDiagnostics(videoURL: URL(filePath: path), identitySources: identitySources)
                 if let current = shot.takes.firstIndex(where: { $0.id == takeID }) {
                     shot.takes[current].qualityReport = diagnostics.quality
                     shot.takes[current].identityReport = diagnostics.identity
@@ -1770,9 +1779,12 @@ DisclosureGroup("엔진 / 고급 설정") {
                 taskProgress = StudioTaskProgress(title: "Partial Retake \(number)", detail: "Joining replacement to original Take", startedAt: started, expectedSeconds: 600, fraction: 0.9)
                 let patchedURL = output.appending(path: "partial-take-\(take.id).mov")
                 try await patcher.replacing(range, in: URL(filePath: originalPath), with: segment.outputURL, frameRate: frameRate, outputURL: patchedURL)
-                let identitySource = fullPlan.layers.first(where: { $0.source != nil })?.source
-                    .flatMap { assets[URL(filePath: $0.relativePath).lastPathComponent] }
-                let diagnostics = await analyzeTakeDiagnostics(videoURL: patchedURL, identitySource: identitySource)
+                let identitySources = identityReferenceData(
+                    layers: fullPlan.layers.map(\.layer),
+                    characters: fullPlan.characters,
+                    assets: assets
+                )
+                let diagnostics = await analyzeTakeDiagnostics(videoURL: patchedURL, identitySources: identitySources)
                 var continuity: PatchContinuityReport?
                 var continuityWarning: String?
                 do {
@@ -2256,9 +2268,9 @@ private struct TakeRow: View {
                     .foregroundStyle(continuity.hasVisibleSeam ? .orange : .green)
             }
             if let identity = take.identityReport {
-                Label("전체 프레임 유사도: \(identity.maximumTemporalDistance, specifier: "%.2f") · 눈으로 확인 필요", systemImage: "eye")
+                Label(identityLabel(identity), systemImage: identity.suggestsReview ? "person.crop.circle.badge.exclamationmark" : "person.crop.circle.badge.checkmark")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(identity.suggestsReview ? .orange : .secondary)
             }
         }
         .padding(12)
@@ -2281,6 +2293,15 @@ private struct TakeRow: View {
         case "automatic", "pending": "자동"
         default: take.rendererID
         }
+    }
+
+    private func identityLabel(_ report: VisualIdentityReport) -> String {
+        if let reason = report.reviewReason { return reason }
+        if let detected = report.faceDetectedFrames, report.usedFaceFocus == true {
+            let references = report.referenceCount.map { " · 레퍼런스 \($0)장" } ?? ""
+            return "얼굴 일관성 양호 · \(detected)/\(report.sampledFrames) 프레임 감지\(references)"
+        }
+        return "인물 일관성 변화량 \(String(format: "%.2f", report.maximumTemporalDistance))"
     }
 
     private var takeStatusName: String {
@@ -2423,16 +2444,32 @@ private struct TakeDiagnostics {
     var warnings: [String] = []
 }
 
-private func analyzeTakeDiagnostics(videoURL: URL, identitySource: Data?) async -> TakeDiagnostics {
+private func identityReferenceData(layers: [Layer], characters: [CharacterBible], assets: [String: Data]) -> [Data] {
+    let characterLayers = layers.filter { $0.isVisible && $0.kind == .character }
+    for layer in characterLayers {
+        if let bibleID = layer.bibleID,
+           let bible = characters.first(where: { $0.id == bibleID }) {
+            let references = bible.approvedReferences.prefix(6).compactMap {
+                assets[URL(filePath: $0.relativePath).lastPathComponent]
+            }
+            if !references.isEmpty { return references }
+        }
+        if let source = layer.source,
+           let data = assets[URL(filePath: source.relativePath).lastPathComponent] { return [data] }
+    }
+    return []
+}
+
+private func analyzeTakeDiagnostics(videoURL: URL, identitySources: [Data]) async -> TakeDiagnostics {
     var result = TakeDiagnostics()
     do {
         result.quality = try await VideoQualityAnalyzer().analyze(videoURL)
     } catch {
         result.warnings.append("Motion/stability check failed: \(error.localizedDescription)")
     }
-    if let identitySource {
+    if !identitySources.isEmpty {
         do {
-            result.identity = try await VisualIdentityAnalyzer().analyze(referenceData: identitySource, videoURL: videoURL)
+            result.identity = try await VisualIdentityAnalyzer().analyze(referenceData: identitySources, videoURL: videoURL)
         } catch {
             result.warnings.append("Identity check failed: \(error.localizedDescription)")
         }

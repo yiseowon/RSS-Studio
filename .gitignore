@@ -7,6 +7,8 @@ progress.md
 .swiftpm/
 DerivedData/
 outputs/
+output_*/
+pilot-output/
 dist/
 *.xcuserstate
 .DS_Store
