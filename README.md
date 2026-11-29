@@ -1,231 +1,145 @@
 # RSS Studio Pro
 
-RSS Studio Pro는 **macOS와 Apple Silicon을 위한 로컬 우선 2D 애니메이션 제작 도구**입니다. 한 문장으로 영상을 뽑는 생성기가 아니라, 사용자가 샷·레이어·키프레임·노출표·레퍼런스·Take를 직접 관리하는 전문 제작 환경을 목표로 합니다.
+**RSS Studio Pro**는 Apple Silicon Mac에서 2D 애니메이션을 샷 단위로 제작하는 SwiftUI 앱입니다. 캐릭터와 장소의 기준 이미지, 작화 규칙, 레이어, 키프레임과 노출표를 같은 프로젝트에 보관합니다. 편집한 샷을 로컬 영상 생성 백엔드에 전달하고, 여러 테이크를 비교해 선택한 결과를 시퀀스와 자막으로 내보낼 수 있습니다.
 
-현재 저장소는 동작하는 MVP입니다. 프로젝트 편집, 이미지 기반 샷 구성, MLX 이미지 편집, 이미지 투 비디오 생성, Metal 합성, Take 비교와 시퀀스 출력까지 하나의 macOS 앱에서 연결합니다. 다만 생성 모델의 작화 일관성과 복수 인물 연기는 아직 상업 애니메이션 완성도에 도달하지 않았습니다.
+프로젝트의 기본 화면은 1920 × 1080, 24 fps이며 샷 하나의 길이는 2–10초입니다. 새 프로젝트를 만들 때 해상도와 프레임 속도를 선택할 수 있습니다. 앱 실행, 프로젝트 편집과 뷰어 재생에는 모델 설치가 필요 없습니다.
 
-## 설계 기준
+## 실행 화면
 
-- 기준 장비: MacBook Pro, Apple Silicon, 48GB unified memory
-- 프로젝트 규격: 1920×1080, 24fps
-- 샷 길이: 2~10초
-- 프리뷰: 빠른 반복과 동작 확인 우선
-- 최종 렌더: 속도보다 품질 우선
-- 저장 방식: 이미지·영상 자산을 포함하는 이동 가능한 `.rssproject` 패키지
-- 실행 원칙: 가능한 처리는 로컬에서 수행하고 MLX, Metal, Core ML을 사용
+예시 프로젝트 **달빛 정거장**의 샷 편집기입니다. 왼쪽에서 레이어를 고르고 하단 타임라인에서 재생 헤드를 움직이면 해당 프레임의 합성을 확인할 수 있습니다.
 
-## 현재 구현된 기능
+![RSS Studio Pro 샷 편집기에서 달빛 정거장의 레이어, 합성 화면과 타임라인을 확인하는 모습](docs/screenshots/rss-shot.jpg)
 
-### 프로젝트와 설정집
+같은 프로젝트의 보드에서 샷 네 개의 썸네일과 선택한 샷의 연출 노트를 확인할 수 있습니다.
 
-- 최근 프로젝트 시작 화면과 새 프로젝트 생성
-- Character Bible: 설명, 외형 항목, 정체성 규칙, 승인된 레퍼런스
-- Location Bible: 장소 설명과 레퍼런스
-- Style Bible: 선화, 채색, 음영, 배경, 조명, 카메라, 움직임, 금지 요소로 분리된 스타일 정의
-- 작화 레퍼런스 분석과 프롬프트용 스타일 정보 생성
-- 프로젝트 단위 렌더러 바인딩
+![RSS Studio Pro 보드에서 달빛 정거장의 샷 목록과 연출 노트를 확인하는 모습](docs/screenshots/rss-board.jpg)
 
-### 샷 편집
+## 시작하기
 
-- 샷 추가·복제·삭제와 2~10초 길이 설정
-- Character, Background, Prop, Effect 레이어
-- 한 장면 이미지에 들어간 주·보조 캐릭터 Bible 연결과 개별 정체성 프롬프트
-- 이미지·오디오 가져오기
-- 위치, 크기, 회전, 불투명도 키프레임과 hold/linear/ease 보간
-- Camera, World Time, Layer 트랙
-- X-Sheet/Exposure 편집
-- foreground/background 점과 add/erase 브러시를 이용한 마스크 입력
-- SAM 2.1 MLX 캐릭터 분리
-- Depth Anything V2 Core ML 깊이맵 생성과 오버레이
-- 시간대별 접촉 가이드, 캐릭터별 연기 비트, 대사 큐, 간단한 립싱크 데이터
+### 필요 환경
 
-### 생성과 렌더
+- Apple Silicon Mac과 macOS 15 이상
+- Swift 6.2 이상과 macOS SDK. Xcode 또는 호환되는 Command Line Tools를 사용합니다.
+- 영상 생성과 복원에는 선택한 백엔드의 런타임, 가중치, 여유 저장 공간이 필요합니다. 기존 생성 실험은 48GB 통합 메모리 환경을 기준으로 하며, 모델 캐시와 런타임은 수십 GB를 사용할 수 있습니다.
 
-- Qwen Image Edit 2511 MLX 이미지 편집: 빠른 4-bit와 Final용 8-bit 경로
-- 세로 레퍼런스를 16:9 샷 캔버스에 준비하고 생성 결과 크기를 검증
-- LTX 2.5 MLX 첫 프레임 기반 영상 생성
-- Final 렌더용 Real-ESRGAN MLX 애니 영상 선화 복원과 1080p 마감
-- Core Image/Metal 레이어 합성 및 HEVC `.mov` 출력
-- 프리뷰와 최종 렌더 분리
-- 진행 상태, 현재 작업, 예상 잔여 시간 표시
-- Take 생성·승인·거절·승격·재시도·삭제·A/B 비교
-- 승인 Take를 이어 붙인 시퀀스 출력과 SRT 자막 출력
-- 렌더 전 제작 검사와 결과 영상 품질 검사
-- 승인된 정면·측면·3/4 Character Bible 레퍼런스를 함께 사용하는 얼굴 중심 일관성 검사
-
-### 일관성 제어
-
-레이어마다 다음 `LockPolicy`를 지정할 수 있습니다.
-
-| 정책 | 의미 |
-| --- | --- |
-| `HARD_PIXEL` | 해당 픽셀을 그대로 보존 |
-| `LAYER` | 레이어 경계와 내용을 강하게 보존 |
-| `STRUCTURE` | 포즈·형태·공간 구조를 보존 |
-| `IDENTITY` | 캐릭터의 얼굴·의상·고유 특징을 보존 |
-| `STYLE` | 선화·채색·음영 등 작화 특성을 보존 |
-| `FREE` | 생성 모델이 자유롭게 변경 가능 |
-
-렌더 전 `RenderPlanCompiler`가 이 정책을 백엔드가 이해하는 실행 지시로 변환합니다. 선택한 백엔드가 요청한 잠금을 보장할 수 없으면 조용히 무시하지 않고 렌더를 거부합니다.
-
-## 화면 구성과 기본 사용 순서
-
-처음 프로젝트를 만드는 단계부터 최종 영상 출력까지의 자세한 설명은 [RSS Studio Pro 사용설명서](docs/RSS-Studio-Pro-사용설명서.md)를 참고하세요.
-
-상단 작업 공간은 `PROJECT → BOARD → SHOT → EDIT → REVIEW → TRAIN → DELIVER` 순서로 사용합니다.
-
-1. **PROJECT**에서 Character/Location/Style Bible을 만들고 레퍼런스를 추가합니다.
-2. **BOARD**에서 샷을 추가하고 순서를 잡습니다.
-3. **SHOT**에서 이미지와 오디오를 가져오고 레이어 종류와 LockPolicy를 정합니다. 두 인물이 함께 있는 이미지라면 주 캐릭터와 `함께 있는 캐릭터`를 각각 연결합니다.
-4. **EDIT**에서 Direction에 인물, 행동, 속도, 감정을 구체적으로 적습니다. Motion Beat와 카메라 키프레임, Exposure를 필요한 프레임에 추가합니다.
-5. **REVIEW**에서 `Create Preview`로 동작을 확인합니다. 결과가 괜찮으면 Take를 승인하거나 승격하고 `Create Final`을 실행합니다.
-6. 선택적으로 **TRAIN**에서 권리를 확보한 이미지·설명 데이터로 Anime Core LoRA 파일럿을 실행합니다.
-7. **DELIVER**에서 샷별 승격 Take를 검사한 뒤 전체 시퀀스와 자막을 출력합니다.
-
-프로젝트는 macOS 문서 방식으로 저장됩니다. `⌘S`, **파일 → 저장**, 또는 상단 저장 아이콘을 누르고 `.rssproject` 위치를 지정하면 이후 변경 사항이 같은 패키지에 저장됩니다. 생성된 Take도 패키지의 `Takes/`에 함께 들어갑니다.
-
-더 자세한 조작 순서는 [실전 사용설명서](docs/RSS-Studio-%EC%8B%A4%EC%A0%84-%EC%82%AC%EC%9A%A9%EC%84%A4%EB%AA%85%EC%84%9C.md)를 참고하세요.
-
-자체 애니 작화 튜닝의 기반 모델 비교, 데이터 설계와 검증 기준은 [RSS Anime Core 기술 조사](docs/RSS-Anime-Core-%EA%B8%B0%EC%88%A0%EC%A1%B0%EC%82%AC.md)에 정리되어 있습니다. 바로 실행할 첫 실험 사양은 [RSS Anime Core 첫 학습 계획](docs/RSS-Anime-Core-%EC%B2%AB%ED%95%99%EC%8A%B5%EA%B3%84%ED%9A%8D.md)을 참고하세요.
-
-## 요구 사항
-
-- macOS 15 이상
-- Apple Silicon Mac
-- Xcode 16 이상과 Swift 6.2 toolchain
-- 영상 생성 사용 시 충분한 여유 저장 공간
-- LTX 사용 시 Homebrew `ffmpeg`
-
-모든 모델은 저장소에 포함하지 않습니다. 모델 캐시와 개발용 런타임을 합치면 수십 GB가 필요할 수 있습니다.
-
-## 빌드와 실행
+### 빌드와 실행
 
 ```sh
 git clone https://github.com/yiseowon/RSS-Studio.git
-cd RSSStudio
-swift test
-swift run RSSStudio
-```
-
-Xcode에서는 `Package.swift`를 열고 `RSSStudio` executable scheme을 실행해도 됩니다.
-
-Finder에서 실행할 수 있는 개발용 앱 번들은 다음 명령으로 재현할 수 있습니다.
-
-```sh
+cd RSS-Studio
 ./scripts/build-app.sh
 open "dist/RSS Studio Pro.app"
 ```
 
-이 번들은 로컬 테스트용 ad-hoc 서명을 사용합니다. 다른 Mac에 배포하려면 Developer ID 서명과 공증이 별도로 필요합니다.
+스크립트는 Swift release 빌드를 Finder에서 열 수 있는 `.app`으로 묶고 개발용 ad-hoc 서명을 적용합니다. 터미널에서는 `swift run RSSStudio`를 실행할 수 있고, Xcode에서는 `Package.swift`를 열어 `RSSStudio` scheme을 실행할 수 있습니다. 여러 Mac에 배포할 패키지에는 별도의 Developer ID 서명과 공증이 필요합니다.
 
-모델 없이도 프로젝트 편집, 저장, 데이터 모델 테스트와 deterministic Metal compositor를 사용할 수 있습니다. 생성 관련 버튼은 해당 런타임이 준비된 경우에만 활성화됩니다.
+앱을 열고 **새 프로젝트**를 선택합니다. **보드**에서 연출 노트를 적고, **샷**에서 배경 또는 캐릭터 레이어에 이미지를 가져옵니다. 하단 타임라인에서 다른 프레임을 선택해 레이어나 카메라의 변형 키프레임을 추가한 뒤 **재생**으로 움직임을 확인할 수 있습니다. `⌘S`로 저장할 위치를 선택하면 편집 내용과 사용 자산이 `.rssproject` 패키지에 들어갑니다.
 
-## 로컬 모델 설정
+## 작업 공간
 
-### SAM 2.1 MLX
+| 작업 공간 | 작업 내용 |
+| --- | --- |
+| **프로젝트** | Character Bible에 외형, 정체성 규칙, 의상·표정과 승인 레퍼런스를 기록합니다. Location Bible에는 장소 설명과 이미지를, Style Bible에는 선화·채색·음영·배경·조명·모션과 합성 기준을 넣습니다. 레퍼런스의 팔레트와 밝기, 채도 등도 분석할 수 있습니다. |
+| **보드** | 샷을 추가·복제하고 카드 드래그로 순서를 정합니다. 길이와 연출 노트를 수정하고 승인된 캐릭터·장소 레퍼런스를 샷의 레이어로 추가합니다. |
+| **샷** | 이미지와 오디오를 가져와 캐릭터, 배경, 소품, 효과, 조정 레이어를 구성합니다. 위치·크기·회전·불투명도, 카메라와 보간을 조정하고 노출표에서 프레임 범위별 그림을 지정합니다. 연기 비트, 접촉 가이드, 대사 범위와 입 모양 큐도 편집할 수 있습니다. |
+| **편집** | 샷 순서, 전체 길이, 각 샷의 오디오 유무를 확인합니다. 샷에 선택된 테이크를 재생 뷰어에서 엽니다. |
+| **검토** | 샷별 테이크를 재생하거나 두 테이크를 비교하고, 출력에 사용할 테이크를 하나 선택합니다. 렌더 계획이 저장된 테이크는 재시도하거나 변형·구간 재생성을 요청할 수 있습니다. |
+| **학습** | 이미지와 동일한 이름의 `.txt` 캡션을 검사하고 FLUX.2 Klein Base 4B 기반의 LoRA 파일럿을 실행합니다. 파일럿에는 캡션이 짝지어진 이미지 12장 이상과 로컬 MFLUX 환경이 필요합니다. |
+| **출력** | 샷과 테이크 준비 상태를 검사하고, 선택한 테이크를 보드 순서대로 이어 HEVC QuickTime 동영상으로 내보냅니다. 대사 큐는 시퀀스상의 시간에 맞춰 SRT 파일로 내보낼 수 있습니다. |
 
-저장소의 설치 스크립트가 기본적으로 `~/Library/Application Support/RSS Studio/Backends/SAM21MLX` 아래에 Python 환경, 소스와 Small checkpoint를 준비합니다.
+입력 이미지 위에 전경·배경 점을 찍거나 추가·지우기 브러시로 마스크를 수정할 수 있습니다. SAM 2.1 MLX를 설정하면 점으로 캐릭터를 분리할 수 있고, Depth Anything V2를 설정하면 깊이맵을 만들어 뷰어에 겹쳐 볼 수 있습니다. 한 캐릭터 레이어에 두 인물이 들어 있다면 주 캐릭터와 **함께 있는 캐릭터**를 별도로 Character Bible에 연결할 수 있습니다.
 
-```sh
-./Backends/SAM21MLX/setup.sh
-```
+## 이미지와 영상 생성
 
-다른 위치를 사용할 때는 다음 환경 변수를 설정할 수 있습니다.
+1. **샷**에서 재사용할 레이어와 레퍼런스를 준비합니다. Qwen Image Edit 2511을 설정하면 샷에 사용할 이미지를 편집할 수 있고, 작화 이미지의 직접 참조는 **Drawing Look**에서 선택합니다.
+2. **모션**에서 카메라, 인물의 동작과 속도를 설명합니다. 영상 생성 버튼은 표시 중인 원본 이미지, 모션 지시, 영상 생성이 가능한 렌더러가 준비되면 사용할 수 있습니다.
+3. 프리뷰를 만들어 움직임을 확인하고, 최종본을 별도 테이크로 생성합니다. **검토**의 진단은 거의 정지한 프레임, 밝기 급변, 구도·피사체 변화 등을 표시합니다. 얼굴 검사에는 승인된 정면·측면·3/4 캐릭터 레퍼런스를 함께 사용할 수 있습니다. 진단 결과는 테이크를 검토할 때 참고할 수 있습니다.
+4. 각 샷에서 **테이크 선택**을 누르고 **출력**으로 이동합니다. 영상 출력에는 샷마다 재생 가능한 테이크가 하나씩 필요합니다.
 
-```sh
-export RSS_SAM21_PYTHON=/path/to/python
-export RSS_SAM21_WORKER=/path/to/worker.py
-export RSS_SAM21_SOURCE=/path/to/sam2.1_mlx/src
-export RSS_SAM21_WEIGHTS=/path/to/sam2.1_hiera_small.safetensors
-```
+레이어 보호 정책은 렌더 계획에 기록됩니다. 선택한 백엔드가 요구한 보호 정책이나 제약을 지원하지 않으면 요청을 거부합니다.
 
-### Depth Anything V2 Core ML
+| 보호 정책 | 렌더 계획의 지시 |
+| --- | --- |
+| `HARD_PIXEL` | 원본 픽셀 유지 |
+| `LAYER` | 승인된 레이어와 경계 재사용 |
+| `STRUCTURE` | 형태, 포즈 및 공간 구조 보존 |
+| `IDENTITY` | 캐릭터의 얼굴, 의상 및 고유 특징 보존 |
+| `STYLE` | 선화, 채색, 음영 등 작화 특성 보존 |
+| `FREE` | 백엔드가 자유롭게 변경 |
 
-기본 설치 위치는 다음과 같습니다.
+## 로컬 백엔드 설정
 
-```text
-~/Library/Application Support/RSS Studio/Backends/DepthAnythingV2/DepthAnythingV2SmallF16.mlpackage
-```
+모델과 런타임은 별도로 준비합니다. **RSS Studio Pro → 설정**에서 각 백엔드의 상태와 누락 항목을 확인할 수 있습니다. 아래 표의 기본 설치 경로는 별도 표기가 없으면 `~/Library/Application Support/RSS Studio/Backends/` 기준입니다.
 
-다른 모델 패키지는 `RSS_DEPTH_ANYTHING_MODEL`로 지정합니다.
+| 백엔드 | 역할과 설치 경로 |
+| --- | --- |
+| **SAM 2.1 MLX** | 전경·배경 힌트를 사용한 마스크 생성. `./Backends/SAM21MLX/setup.sh`로 `SAM21MLX/`에 환경과 Small checkpoint를 준비합니다. |
+| **Depth Anything V2 Core ML** | 이미지 깊이맵 생성. `DepthAnythingV2/DepthAnythingV2SmallF16.mlpackage`를 둡니다. 다른 모델 위치는 `RSS_DEPTH_ANYTHING_MODEL`로 설정합니다. |
+| **Qwen Image Edit 2511 MLX** | Draft·Balanced 이미지 편집에는 4-bit 모델을, Final에는 8-bit 모델을 사용합니다. 기본적으로 `~/.local/bin/mlxgen`과 Hugging Face 캐시를 읽고, 개발 저장소의 `.venv/bin/mlxgen`도 인식합니다. |
+| **LTX 2.5 MLX** | 첫 프레임을 입력으로 받는 영상 생성. `LTX25MLX/.venv/bin/ltx-2-mlx`와 `LTX25MLX/model/`을 준비합니다. `ffmpeg` 실행 파일과 Gemma 캐시가 필요합니다. |
+| **Real-ESRGAN MLX** | LTX Final의 프레임마다 선화와 디테일을 복원합니다. 앱 설정 또는 `./Backends/RealESRGANMLX/setup.sh`로 `RealESRGANMLX/`에 설치합니다. 준비되지 않았으면 Lanczos로 프로젝트 해상도에 맞추고 사용한 경로를 테이크 메모에 남깁니다. |
+| **RSS Anime Core** | MFLUX와 FLUX.2 Klein Base 4B로 작화 LoRA를 학습합니다. 실행 파일과 모델 캐시는 각각 `RSS_ANIME_TRAINER`, `RSS_ANIME_MODEL_CACHE`로 지정할 수 있습니다. |
 
-### Qwen Image Edit 2511 MLX
-
-앱은 기본적으로 `~/.local/bin/mlxgen`과 Hugging Face 기본 캐시를 사용합니다. Draft와 Balanced는 `AbstractFramework/qwen-image-edit-2511-4bit`, Final은 더 많은 메모리를 사용하는 `AbstractFramework/qwen-image-edit-2511-8bit`를 선택합니다. 개발 저장소 안의 `.venv/bin/mlxgen`도 인식합니다.
+**Qwen 모델 다운로드**
 
 ```sh
 mlxgen download --model AbstractFramework/qwen-image-edit-2511-4bit
 mlxgen download --model AbstractFramework/qwen-image-edit-2511-8bit
 ```
 
-8-bit 모델이 없으면 Final 선택 상태를 앱에서 명확히 표시하고 생성을 비활성화합니다. 4-bit로 조용히 대체하지 않습니다.
+8-bit 가중치가 없으면 Final 이미지 편집이 비활성화됩니다. `RSS_QWEN_EDIT_EXECUTABLE`과 `HF_HOME`으로 실행 파일 및 캐시를 바꿀 수 있습니다.
 
-```sh
-export RSS_QWEN_EDIT_EXECUTABLE=/path/to/mlxgen
-export HF_HOME=/path/to/huggingface-cache
-```
-
-### LTX 2.5 MLX
-
-배포 환경의 기본 위치는 다음과 같습니다.
-
-```text
-~/Library/Application Support/RSS Studio/Backends/LTX25MLX/.venv/bin/ltx-2-mlx
-~/Library/Application Support/RSS Studio/Backends/LTX25MLX/model
-```
-
-개발 환경에서는 `work/ltx-venv`와 `work/models/ltx-2.5-q4`도 인식합니다. 필요한 경로를 직접 지정할 수 있습니다.
+**LTX 환경 변수**
 
 ```sh
 export RSS_LTX_EXECUTABLE=/path/to/ltx-2-mlx
 export RSS_LTX_MODEL=/path/to/ltx-2.5-q4
 export RSS_FFMPEG=/opt/homebrew/bin/ffmpeg
 export RSS_LTX_GEMMA_CACHE=/path/to/models--mlx-community--gemma-3-12b-it-4bit
+swift run RSSStudio
 ```
 
-### Real-ESRGAN MLX 애니 영상 마감
+LTX 모델 폴더에는 `transformer-distilled.safetensors`와 `spatial_upscaler_x2_v1_1.safetensors`가 필요합니다. 개발 저장소의 `work/ltx-venv`와 `work/models/ltx-2.5-q4` 경로도 지원합니다. SAM 경로를 직접 설정할 때는 `RSS_SAM21_PYTHON`, `RSS_SAM21_WORKER`, `RSS_SAM21_SOURCE`, `RSS_SAM21_WEIGHTS`를 사용합니다. 셸에서 설정한 값으로 실행하려면 같은 터미널에서 앱 실행 파일을 직접 실행합니다.
 
-Final 렌더는 LTX가 만든 프레임을 프로젝트 해상도로 출력하기 전에 `realesr-animevideov3` MLX 모델로 선화와 디테일을 복원합니다. 앱의 **설정 → 애니 영상 Final 마감**에서 설치와 준비 상태를 확인할 수 있습니다. 직접 설치하려면 다음 명령을 실행합니다.
-
-```sh
-./Backends/RealESRGANMLX/setup.sh
-```
-
-기본 설치 위치는 `~/Library/Application Support/RSS Studio/Backends/RealESRGANMLX`입니다. 설치되지 않은 Mac에서도 Final 렌더는 Lanczos 1080p 출력으로 완료되며, 사용한 마감 경로는 Take 메모에 기록됩니다. Real-ESRGAN은 프레임별 복원 단계이므로 얼굴이나 손의 시간축 변형 자체를 고치는 모델은 아닙니다. 장기적으로 SeedVR2 계열을 같은 `VideoFinisher` 경계에 추가할 수 있습니다.
-
-## 데이터와 렌더러 구조
-
-`RSSCore`는 SwiftUI 화면이나 특정 모델에 의존하지 않습니다.
+## 저장 형식과 코드 구조
 
 ```text
-RSSProject
-├── Character / Location / Style Bible
-├── Shot
-│   ├── Layer + LockPolicy
-│   ├── Track + Keyframe
-│   ├── X-Sheet / Exposure
-│   ├── Performance Beat / Contact Constraint
-│   └── Take / RenderPlan
-└── Renderer Binding
-
-ShotEngine
-├── RenderRouter
-├── MetalCompositorRenderer
-├── LTXVideoRenderer
-└── ExternalProcessRenderer
+프로젝트.rssproject/
+├── project.json    샷, 레이어, 키프레임, 노출표, 레퍼런스, 테이크 메타데이터
+├── Assets/         이미지, 마스크, 깊이맵, 오디오 등 사용 자산
+└── Takes/          렌더링한 테이크 파일
 ```
 
-외부 렌더러는 JSON manifest와 `.rssproject` 요청 패키지를 사용하는 프로세스 플러그인으로 연결할 수 있습니다. 이 구조 덕분에 향후 SCAIL, Wan, AniSora, VACE, ToonComposer 계열을 UI를 다시 만들지 않고 추가할 수 있습니다.
+저장할 때 패키지에 있는 상대 경로를 기록하고, 열 때 스키마 버전과 필요한 자산의 존재를 확인합니다. 저장 당시 진행 중이던 테이크는 다음에 열면 재시도할 수 있도록 실패 상태로 표시됩니다.
+
+| 디렉터리 | 내용 |
+| --- | --- |
+| [`Sources/RSSStudio/`](Sources/RSSStudio/) | SwiftUI 문서 앱, 작업 공간, 뷰어, 백엔드 상태 UI |
+| [`Sources/RSSCore/`](Sources/RSSCore/) | 프로젝트 모델과 패키지 저장, 렌더 계획, 백엔드 어댑터, 영상 품질 검사 및 출력 |
+| [`Backends/`](Backends/) | SAM 2.1과 Real-ESRGAN 보조 스크립트 |
+| [`Tests/RSSCoreTests/`](Tests/RSSCoreTests/) | 로컬 편집·저장·렌더·출력 회귀 테스트와 선택 실행하는 모델 통합 테스트 |
+| [`docs/`](docs/) | 사용설명서, 작화 학습 실험, 설계와 점검 기록 |
+
+`RenderPlanCompiler`가 샷을 레이어별 지시, 키프레임, 노출표와 레퍼런스의 스냅샷으로 만듭니다. `ShotEngine`과 `RenderRouter`가 백엔드의 지원 기능을 확인해 전달합니다. `MetalCompositorRenderer`는 Core Image와 Metal을 이용해 원본 이미지와 키프레임을 합성해 HEVC `.mov`를 쓰는 모델 없는 렌더 경로입니다. LTX는 텍스트와 첫 프레임으로 새 동작을 생성합니다. [외부 렌더러](Sources/RSSCore/ExternalProcessRenderer.swift)는 JSON manifest로 등록하며, `.rssproject` 요청 패키지와 JSON 렌더 계획을 받아 별도 프로세스에서 실행됩니다.
 
 ## 테스트
 
-일반 테스트는 모델 다운로드 없이 실행됩니다.
+Swift Testing 모듈이 있는 도구 체인에서 기본 테스트를 실행합니다. 모델 다운로드 없이 데이터·패키지 검증, 키프레임과 렌더 계획, 합성 및 영상 출력을 확인할 수 있습니다.
 
 ```sh
 swift test
 ```
 
-실제 모델을 사용하는 무거운 생성 검사는 환경 변수로 명시적으로 켭니다.
+일부 Command Line Tools 설치에서는 Swift Testing의 탐색 경로를 지정해야 합니다. `no such module 'Testing'`이 표시되고 아래 경로에 `Testing.framework`가 있다면 다음 명령을 사용합니다.
+
+```sh
+clt_developer="/Library/Developer/CommandLineTools/Library/Developer"
+swift test -Xswiftc -F -Xswiftc "$clt_developer/Frameworks" \
+  -Xlinker -rpath -Xlinker "$clt_developer/Frameworks" \
+  -Xlinker -rpath -Xlinker "$clt_developer/usr/lib"
+```
+
+로컬 가중치와 실행 환경을 준비한 경우에만 다음과 같은 모델 통합 테스트를 따로 켤 수 있습니다. 실제 생성은 시간이 오래 걸리고 개발 폴더 `work/`에 결과가 생길 수 있습니다.
 
 ```sh
 RSS_LIVE_HITORI=1 swift test --filter HitoriLiveGenerationTests
@@ -233,38 +147,18 @@ RSS_ONE_NOTE=1 swift test --filter OneNoteProductionTests
 RSS_LIVE_FINISH=1 swift test --filter realESRGANMLXVideoFinishing
 ```
 
-이 검사는 로컬 모델, 충분한 저장 공간과 긴 실행 시간이 필요하며 결과물을 `work/` 아래에 만듭니다.
+## 현재 범위
 
-## 저장소에 포함하지 않는 항목
+- 생성된 인물의 얼굴, 손, 선화와 두 인물 사이의 정체성은 프레임과 샷에 따라 달라질 수 있습니다. Real-ESRGAN의 프레임별 복원은 선화와 디테일을 보강하며, 시간에 따른 변형이나 잘못된 동작은 검토 과정에서 확인해야 합니다.
+- `HARD_PIXEL`, 복잡한 레이어 애니메이션과 접촉 제약은 렌더러의 지원 범위에 따라 제한됩니다. 프로젝트 해상도가 1080p여도 생성에 사용된 내부 해상도와 이미지 정보량이 최종 결과에 영향을 줍니다.
+- Anime Core는 실험용 로컬 LoRA 경로입니다. 적은 데이터의 결과 편차를 고려해 검증 이미지를 보고 체크포인트를 선택합니다.
+- 모델, Python 가상 환경, 작업 프로젝트, 생성 미디어와 제3자 레퍼런스는 저장소 밖에서 관리합니다. 레퍼런스와 학습 데이터는 사용 권리를 확인한 자료로 준비하세요.
 
-- ML 모델과 Hugging Face 캐시
-- Python virtual environment
-- `.rssproject` 작업 파일과 생성 영상
-- Xcode/Swift 빌드 산출물
-- 테스트에 사용한 제3자 캐릭터 이미지와 임시 미디어
+## 더 읽기
 
-각 레퍼런스와 학습 데이터의 사용 권리는 사용자가 직접 확인해야 합니다.
+- [RSS Studio Pro 사용설명서](docs/RSS-Studio-Pro-사용설명서.md)
+- [실전 사용설명서](docs/RSS-Studio-실전-사용설명서.md)
+- [RSS Anime Core 기술 조사](docs/RSS-Anime-Core-기술조사.md)
+- [RSS Anime Core 첫 학습 계획](docs/RSS-Anime-Core-첫학습계획.md)
 
-## 현재 한계
-
-- LTX 기반 영상의 얼굴, 손, 선화와 다인물 정체성은 샷에 따라 흔들릴 수 있습니다.
-- Real-ESRGAN MLX 마감은 선화와 프레임 디테일을 개선하지만 LTX에서 이미 발생한 잘못된 동작이나 인물 변형을 되돌리지는 못합니다.
-- Anime Core 학습기는 FLUX.2 Klein LoRA의 실험적 로컬 학습 경로입니다. 적은 데이터의 결과는 편차가 크므로 검증 이미지 비교 후 체크포인트를 선택해야 합니다.
-- Style Bible의 텍스트 규칙은 자동 적용되지만, 작화 이미지는 장면 내용이 섞이는 것을 막기 위해 사용자가 `Drawing Look`에서 직접 고른 경우에만 생성 모델에 전달됩니다.
-- `HARD_PIXEL`, 복잡한 animated layer, contact constraint를 영상 생성 백엔드가 보장하지 못하는 경우 해당 요청은 거부됩니다.
-- 최종 1080p 출력이 가능해도 생성 모델의 내부 해상도와 정보량 자체가 1080p 품질을 보장하지는 않습니다.
-- 모델 자동 설치, 서명·공증된 배포 앱과 복구 가능한 다운로드 관리자는 아직 포함되지 않았습니다.
-
-## 주요 디렉터리
-
-```text
-Sources/RSSCore/       데이터 모델, 저장, 렌더 계획, 로컬 백엔드
-Sources/RSSStudio/     SwiftUI macOS 앱과 작업 공간 UI
-Tests/RSSCoreTests/    단위·회귀·선택형 실제 모델 테스트
-Backends/SAM21MLX/     SAM worker와 설치 스크립트
-docs/                  사용설명서, 설계 및 점검 기록
-```
-
-## 개발 상태
-
-이 프로젝트는 아직 배포판이 아닌 개발 중 MVP입니다. 프로젝트 포맷에는 schema version 검증이 있지만, 중요한 작업 파일은 별도로 백업하는 것을 권장합니다. 라이선스는 아직 지정하지 않았습니다.
+이 저장소는 개발 중이며 라이선스가 지정되어 있지 않습니다.
